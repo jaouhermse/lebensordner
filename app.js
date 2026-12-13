@@ -645,6 +645,7 @@ function vSettings() {
       <label class="field"><span>Neues Passwort (mind. 10 Zeichen)</span><input type="password" name="new" autocomplete="new-password" minlength="10" required></label>
       <label class="field"><span>Neues Passwort wiederholen</span><input type="password" name="new2" autocomplete="new-password" minlength="10" required></label>
       <button class="btn primary" type="submit">Passwort ändern</button></form>
+    <section class="card"><h2>App installieren</h2><p class="muted small">Android-App (APK) und Anleitung fürs iPhone.</p><a class="btn" href="install.html" target="_blank" rel="noopener">📲 Installationsseite öffnen</a></section>
     <section class="card"><h2>Sicherheit</h2><p class="muted">Ohne dein Passwort kann niemand die Daten lesen – auch Google nicht. <b>Passwort vergessen = Daten weg.</b> Bewahre es im Passwort-Manager auf.</p>
       <button class="btn danger" data-act="logout">Auf diesem Gerät abmelden</button></section>`,
   };
