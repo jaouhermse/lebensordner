@@ -642,8 +642,25 @@ function vTaxEdit(id, q) {
     <label class="btn">📄 Datei / PDF<input class="vh" type="file" accept="image/*,application/pdf" multiple data-preview></label></div><small class="muted" data-preview-out>Noch keine Datei gewählt.</small></div>`;
   return {
     title: t.id ? 'Steuerbeleg' : 'Neuer Steuerbeleg', back,
-    body: form('tax', t, back, files) + (t.id ? docsSection({ taxId: t.id }, S.docs.filter(d => d.taxId === t.id)) : ''),
+    body: taxTxSection(t) + form('tax', t, back, files) + (t.id ? docsSection({ taxId: t.id }, S.docs.filter(d => d.taxId === t.id)) : ''),
   };
+}
+// Buchungen hinter einem Steuer-Eintrag: anzeigen, einzeln entfernen, falsche Buchung ganz löschen
+function taxTxSection(t) {
+  const ids = t.moneyIds || (t.moneyId ? [t.moneyId] : []);
+  const rows = ids.map(id => byId('money', id)).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
+  if (!rows.length) return '';
+  const sum = rows.reduce((s, m) => s - m.amountCents, 0);
+  return `<section class="card"><div class="split"><h2>Buchungen (${rows.length})</h2><b>${eur(sum)}</b></div>
+    <p class="muted small">Stimmt eine Buchung nicht? „Entfernen“ nimmt sie aus diesem Steuer-Eintrag (Betrag wird neu berechnet). 🗑️ löscht die Buchung ganz.</p>
+    <ul class="list">${rows.map(m => `<li><span class="date">${fd(m.date).slice(0, 6)}</span><span class="grow"><b>${esc(m.name || m.category)}</b><small>${esc((m.purpose || '').slice(0, 60))} · ${esc(m.acct || '')}</small></span><span class="amt neg">${eur(m.amountCents)}</span>
+      <button class="icon" data-act="taxTxOut" data-tax="${t.id}" data-id="${m.id}" aria-label="Aus Steuer entfernen">✕</button><button class="icon" data-act="taxTxDel" data-tax="${t.id}" data-id="${m.id}" aria-label="Buchung löschen">🗑️</button></li>`).join('')}</ul></section>`;
+}
+function taxRecalc(t, removeId) {
+  const ids = (t.moneyIds || []).filter(id => id !== removeId && byId('money', id));
+  const sum = ids.reduce((s, id) => s - byId('money', id).amountCents, 0);
+  const notes = (t.notes || '').split('\n').filter(l => { if (!/^\d{4}-\d{2}-\d{2}\s/.test(l)) return true; const m = removeId && byId('money', removeId); return !(m && l.startsWith(m.date) && l.includes((-m.amountCents / 100).toFixed(2).replace('.', ','))); }).join('\n');
+  Store.save('tax', { ...t, moneyIds: ids, amountCents: t.fixedCents ? t.amountCents : sum, notes });
 }
 
 function vDocs() {
@@ -1060,6 +1077,13 @@ document.addEventListener('click', async e => {
       const cat = suggestTax({ name: m.name || m.note || '', purpose: m.purpose || '', text: '', amountCents: m.amountCents }, S.contracts) || 'sonstiges';
       const [t] = linkTax([[m, cat]]);
       toast('In Steuer eingetragen – Kategorie prüfen und Beleg anhängen'); S = Store.state; go(`#/steuer-edit/${t.id}`);
+    }
+    else if (a === 'taxTxOut' || a === 'taxTxDel') {
+      const t = byId('tax', b.dataset.tax), id = b.dataset.id;
+      if (a === 'taxTxDel' && !confirm('Diese Buchung ganz löschen (auch unter Geld)?')) return;
+      taxRecalc(t, id);
+      if (a === 'taxTxDel') Store.remove('money', id);
+      S = Store.state; toast(a === 'taxTxDel' ? 'Buchung gelöscht' : 'Aus Steuer entfernt'); route();
     }
     else if (a === 'applyRules') {
       const now = Date.now(); let n = 0;
