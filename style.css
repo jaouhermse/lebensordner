@@ -175,3 +175,5 @@ button.chip{border:1px solid var(--line,#ddd);background:none;font:inherit}
 .budgetrow input{max-width:110px}
 .warn{color:#b45309}
 .prog.big{height:14px}.goal form input{padding:8px}
+.list.due li{display:flex;align-items:center;gap:6px}.list.due li a{flex:1}
+.check{border:0;background:none;font-size:22px;line-height:1;padding:6px;cursor:pointer;color:#16a34a}

@@ -250,9 +250,9 @@ async function uploadFiles(files, params) {
 /* ---------- Ansichten ---------- */
 function vHome() {
   const t = today(), due = [];
-  for (const d of S.deadlines) if (!d.done && d.due && d.due <= addDays(t, 30)) due.push([d.due, d.title, `#/frist-edit/${d.id}`]);
-  for (const c of S.contracts) { const n = nextNotice(c); if (n && n <= addDays(t, 60)) due.push([n, `Kündigungsfrist: ${c.name}`, `#/vertrag/${c.id}`]); }
-  for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp && c.followUp <= addDays(t, 14)) due.push([c.followUp, `Schaden nachfragen: ${c.title}`, `#/schaden-edit/${c.id}`]);
+  for (const d of S.deadlines) if (!d.done && d.due && d.due <= addDays(t, 30)) due.push([d.due, d.title, `#/frist-edit/${d.id}`, 'deadlines', d.id]);
+  for (const c of S.contracts) { const n = nextNotice(c); if (n && n <= addDays(t, 60) && !(c.noticeDone || '').startsWith(n)) due.push([n, `Kündigungsfrist: ${c.name}`, `#/vertrag/${c.id}`, 'contracts', c.id]); }
+  for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp && c.followUp <= addDays(t, 14)) due.push([c.followUp, `Schaden nachfragen: ${c.title}`, `#/schaden-edit/${c.id}`, 'claims', c.id]);
   due.sort((a, b) => a[0].localeCompare(b[0]));
   const open = S.claims.filter(c => c.status !== 'erledigt');
   const ym = t.slice(0, 7);
@@ -286,7 +286,7 @@ function vHome() {
       <div class="trend">${last6.map(([p, a, b]) => `<a href="#/geld?p=m&m=${p}" title="${eur(a)} / ${eur(b)}"><span class="bars"><i class="in" style="height:${Math.round(a / mx6 * 100)}%"></i><i class="out" style="height:${Math.round(b / mx6 * 100)}%"></i></span><small>${'JFMAMJJASOND'[Number(p.slice(5)) - 1]}</small></a>`).join('')}</div></section>
     ${top3.length ? `<section class="card"><h2>Größte Ausgaben ${esc(monthName(ym))}</h2>${top3.map(([c, v]) => `<a class="bar out" href="#/geld?p=m&m=${ym}&f=aus&k=${encodeURIComponent(c)}"><div class="split"><span>${esc(c)}</span><span>${eur(v)}</span></div><i style="width:${Math.max(2, Math.round(v / top3[0][1] * 100))}%"></i></a>`).join('')}</section>` : ''}
     <section class="card"><div class="split"><h2>Bald fällig</h2><a class="small muted" href="#/fristen">alle Termine ›</a></div>
-      ${due.length ? `<ul class="list">${due.map(([d, txt, h]) => `<li><a href="${h}"><span class="date ${d < t ? 'late' : ''}">${fd(d)}</span><span><b>${esc(txt)}</b><small>${relDay(d)}</small></span></a></li>`).join('')}</ul>` : '<p class="muted">Nichts in den nächsten 30 Tagen. 👍</p>'}
+      ${due.length ? `<ul class="list due">${due.map(([d, txt, h, col, id]) => `<li><button class="check" data-act="dueDone" data-col="${col}" data-id="${id}" data-date="${d}" aria-label="Erledigt" title="Erledigt">☐</button><a href="${h}"><span class="date ${d < t ? 'late' : ''}">${fd(d)}</span><span><b>${esc(txt)}</b><small>${relDay(d)}</small></span></a></li>`).join('')}</ul>` : '<p class="muted">Nichts in den nächsten 30 Tagen. 👍</p>'}
     </section>
     <section class="card"><h2>Offene Schäden</h2>
       ${open.length ? `<ul class="list">${open.map(claimRow).join('')}</ul>` : '<p class="muted">Keine offenen Schäden.</p>'}
@@ -1133,6 +1133,14 @@ document.addEventListener('click', async e => {
       toast(`${n} Belege im Drive-Ordner „Steuer ${b.dataset.year}“ ✅`);
     }
     else if (a === 'impbank' && importDraft) { importDraft.account = b.dataset.v; const keep = window.scrollY; route(); window.scrollTo(0, keep); }
+    else if (a === 'dueDone') {
+      const { col, id, date } = b.dataset, x = byId(col, id); if (!x) return;
+      b.textContent = '☑';
+      if (col === 'deadlines') Store.save('deadlines', { ...x, done: true, doneAt: today() });
+      else if (col === 'claims') { const n = prompt('Erledigt – nächste Nachfrage am? (leer = keine)', addDays(today(), 14)); Store.save('claims', { ...x, followUp: n || '', notes: `${today()}: nachgefragt\n${x.notes || ''}` }); }
+      else if (col === 'contracts') Store.save('contracts', { ...x, noticeDone: date });
+      S = Store.state; toast('Erledigt ✅'); setTimeout(route, 300);
+    }
     else if (a === 'delGoal') {
       if (!confirm('Sparziel löschen?')) return;
       Store.save('meta', { id: 'goals', value: metaGet('goals', []).filter(g => g.id !== b.dataset.id) }); S = Store.state; route();
