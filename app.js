@@ -280,7 +280,7 @@ function vHome() {
       ${tile(`#/geld?p=j&m=${y}-01`, '📈', `Gewinn ${y}`, `${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}`)}
     </nav>
     ${budgetCard(ym, month)}
-    ${(() => { const ab = findAbos(); if (!ab.length) return ''; const y = ab.reduce((s, x) => s + x.yearly, 0); return `<a class="card linkcard" href="#/abos">🔁 <b>${ab.length} regelmäßige Zahlungen</b> · ca. ${eur(y)} im Jahr ›</a>`; })()}
+    ${(() => { const ab = findAbos().filter(x => x.active); if (!ab.length) return ''; const y = ab.reduce((s, x) => s + x.monthly * 12, 0); return `<a class="card linkcard" href="#/abos">🔁 <b>${ab.length} regelmäßige Zahlungen</b> · ca. ${eur(y)} im Jahr ›</a>`; })()}
     ${(() => { const c = elsterChecks(new Date().getFullYear()); const done = c.filter(x => x.ok).length; return `<a class="card linkcard" href="#/steuer?j=${new Date().getFullYear()}">🧾 Steuer ${new Date().getFullYear()}: ${done} von ${c.length} erledigt <span class="prog"><i style="width:${Math.round(done / c.length * 100)}%"></i></span></a>`; })()}
     <section class="card"><div class="split"><h2>Letzte 6 Monate</h2><a class="small muted" href="#/geld?p=j&m=${y}-01">Jahr ›</a></div>
       <div class="trend">${last6.map(([p, a, b]) => `<a href="#/geld?p=m&m=${p}" title="${eur(a)} / ${eur(b)}"><span class="bars"><i class="in" style="height:${Math.round(a / mx6 * 100)}%"></i><i class="out" style="height:${Math.round(b / mx6 * 100)}%"></i></span><small>${'JFMAMJJASOND'[Number(p.slice(5)) - 1]}</small></a>`).join('')}</div></section>
@@ -1238,7 +1238,8 @@ function findAbos() {
     if (months.size < 3) continue;
     const amts = rows.map(r => -r.amountCents).sort((a, b) => a - b), med = amts[Math.floor(amts.length / 2)];
     const similar = amts.filter(x => Math.abs(x - med) <= Math.max(150, med * 0.2)).length;
-    if (similar / amts.length < 0.6 || rows.length / months.size > 3) continue;     // eher Einkäufe als Abo
+    const contractHit = S.contracts.some(c => { const n = normName(c.company) || normName(c.name); return n && (k.includes(n.split(' ')[0]) || n.includes(k.split(' ')[0])); });
+    if (!contractHit && (similar / amts.length < 0.8 || rows.length / months.size > 1.5 || /Restaurant|Lebensmittel|Online-Shopping|Auto|Tabak|Freizeit|Drogerie|Kleidung|Bargeld/.test(rows[0].category || ''))) continue;     // eher Einkäufe als Abo
     const yearly = Math.round(med * Math.min(12, months.size) * 12 / Math.max(months.size, Math.min(12, months.size)));
     const contract = S.contracts.find(c => { const n = normName(c.company) || normName(c.name); return n && (k.includes(n.split(' ')[0]) || n.includes(k.split(' ')[0])); });
     const last = rows.map(r => r.date).sort().pop();
