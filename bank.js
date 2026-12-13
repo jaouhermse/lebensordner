@@ -211,6 +211,25 @@ function markDuplicates(rows, existing) {
 
 /* ---------- Kategorien ---------- */
 const KEYWORDS = [
+  // häufige Händler (zuerst geprüft)
+  ['Erstattung', /storno|abbuchung vom paypa|r(ü|ue)ckerstattung|gutschrift.*(amazon|temu|ebay)|aok-bayern/i, 1],
+  ['Streaming & Abos', /apple services|apple\.com\/bill|disneyplus|disney\+|netflix|spotify|dazn|google one|youtube premium/i, -1],
+  ['Bus & Bahn', /logpay|vag n(ü|ue)rnberg|\brvv\b|deutsche bahn|db vertrieb|flixbus/i, -1],
+  ['Auto & Mobilität', /paybyphone|easypark|parkster|marktgarage|parkhaus|autopflege|autowasch|imo-auto|\bimo\b|tankstelle|aral|shell|esso|jet tank|total energies/i, -1],
+  ['Restaurant & Lieferdienst', /takeaway|lieferando|grillmeister|amrest|kfc|burger king|mcdonald|five diner|pide|sofra|aladeen|nessma|saba jemen|street bar|sunrise gastro|con gusto|d(ö|oe)ner|pizzeria|restaurant|imbiss|caf(e|é)|wolt|uber eats/i, -1],
+  ['Lebensmittel', /der beck|b(ä|ae|a)cker|baeckerei|backstube|brothaus|papperts|wuensche|w(ü|ue)nsche|too good to go|za-ra markt|inter-markt|netto|lidl|aldi|rewe|edeka|kaufland|penny|norma|globus/i, -1],
+  ['Online-Shopping', /temu|ebay|amazon|cnfans|hood media|otto\.de|zalando|shein|aliexpress|hermes|deutsche post|\bdhl\b|mms e-commerce|kaufland-marktplatz/i, -1],
+  ['Kredit & Raten', /ratepay|riverty|klarna|intrum|coeo|inkasso|creditreform|anyfin|ep bank/i, -1],
+  ['Freizeit', /lotto|sala giochi|24 play|cinemaxx|kino|stadtbibliothek|cotton ?candy|spielhalle|bowling|freizeitpark|therme/i, -1],
+  ['Kita & Schule', /kitafino|kinderzentren|kita|kindergarten|kigaroo|kitea/i, -1],
+  ['Gesundheit', /logop(ä|ae)die|apotheke|phcie|pharmacie|zahnarzt|praxis|klinik|physio/i, -1],
+  ['Urlaub', /hotel|scandic|duty free|bytetravel|intair|newrest|booking\.com|airbnb|ryanair|lufthansa|tunisair|eurowings|condor/i, -1],
+  ['Kleidung', /siemes|schuh|nkd|\bc&a\b|h&m|primark|deichmann|kik\b|tk ?maxx/i, -1],
+  ['Drogerie', /douglas|\bdm\b|dm-drogerie|rossmann|m(ü|ue)ller drog/i, -1],
+  ['Handy & Internet', /1\+1|1&1|drillisch|winsim|telefonica|o2|vodafone|telekom/i, -1],
+  ['Gebühren & Bank', /b(ü|ue)rgerb(ü|ue)ro|stadt bamberg|stadt regensburg|stadt n(ü|ue)rnberg|abschluss|kontof(ü|ue)hrung|c24 bank/i, -1],
+  ['Wohnen', /mieterhilfe|miete\b|hausverwaltung/i, -1],
+  ['Spenden', /zeffy|islamisches zentrum|spende/i, -1],
   // Einnahmen (+)
   ['Gehalt', /\b(gehalt|lohn|bezuege|bezüge|entgelt|salary)\b/i, 1],
   ['Kindergeld', /kindergeld|familienkasse/i, 1],
@@ -253,6 +272,7 @@ function suggestCategory(r, rules, contracts) {
   const lower = nk(hay);
   const isIn = r.amountCents > 0;
   if (r.own) return { category: isIn ? 'Umbuchung (Eingang)' : 'Umbuchung', why: 'eigenes Konto' };
+  if (/^paypal\b|paypal europe|paypal \(europe\)/i.test(r.name || '') && !/ihr einkauf bei/i.test(r.purpose || '')) return { category: isIn ? 'Umbuchung (Eingang)' : 'Umbuchung', why: 'PayPal ↔ Bank' };
   const fits = cat => MONEY_IN.includes(cat) === isIn;
   // 1. eigene, gelernte Regeln (längste Übereinstimmung zuerst)
   const own = [...rules].sort((a, b) => b.match.length - a.match.length).find(x => x.match && lower.includes(nk(x.match)) && fits(x.category));
