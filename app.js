@@ -686,7 +686,8 @@ function screen(inner) {
 function showConnect(msg) {
   screen(`<p class="muted">${Store.demo ? '<b>Demo-Modus</b> – Daten bleiben nur in diesem Browser.' : 'Deine Daten liegen verschlüsselt in deinem Google Drive.'}</p>
     ${msg ? `<p class="warn">${esc(msg)}</p>` : ''}
-    <button class="btn primary" data-act="gstart">${Store.demo ? 'Demo starten' : '🔐 Mit Google anmelden'}</button>`);
+    <button class="btn primary" data-act="gstart">${Store.demo ? 'Demo starten' : '🔐 Mit Google anmelden'}</button>
+    ${Store.demo ? '' : '<p class="small" style="margin-top:14px"><a href="#" data-act="gredirect">Klappt nicht? Anmeldung ohne Popup</a></p>'}`);
 }
 function showSetup() {
   screen(`<p class="muted">Lege dein Passwort fest. Es verschlüsselt alle Daten, bevor sie zu Google gehen. <b>Ohne Passwort sind die Daten verloren</b> – im Passwort-Manager speichern!</p>
@@ -949,7 +950,8 @@ document.addEventListener('click', async e => {
       if (a === 'gstart' || !Store.unlocked) return afterConnect();
       if (!Store.ids.root) await Store.openDrive();
       await Store.sync(); toast('Synchronisiert');
-    } else if (a === 'reload') { location.reload(); }
+    } else if (a === 'gredirect') { Store.B.connectRedirect(); }
+    else if (a === 'reload') { location.reload(); }
     else if (a === 'openDoc') {
       const d = byId('docs', b.dataset.id);
       toast('Öffne …');
@@ -1043,6 +1045,9 @@ Store.onStatus = () => { const el = document.querySelector('header .sync'); if (
 (async function init() {
   try {
     await Store.init();
+    let fromRedirect = false;
+    try { fromRedirect = !Store.demo && Store.B.takeRedirectToken(); } catch (err) { toast(err.message, true); }
+    if (fromRedirect) { try { return await afterConnect(); } catch (err) { return showConnect(err.message); } }
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
     if (Store.unlocked) { startApp(); if (Store.demo) { await Store.connect(); Store.sync().catch(() => {}); } else Store.setStatus('auth'); }
     else showConnect();

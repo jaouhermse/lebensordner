@@ -99,6 +99,28 @@ const GoogleDrive = {
       this.client.requestAccessToken({ prompt: localStorage.getItem('lo_gconsent') ? '' : 'consent' });
     });
   },
+  // Anmeldung per Weiterleitung (ohne Popup) – Ergebnis kommt im URL-Fragment zurück
+  connectRedirect() {
+    const st = rid();
+    sessionStorage.setItem('lo_oauth_state', st);
+    const p = new URLSearchParams({ client_id: window.LO_CONFIG.googleClientId, redirect_uri: location.origin + location.pathname,
+      response_type: 'token', scope: 'https://www.googleapis.com/auth/drive.file ' + CAL_SCOPE, include_granted_scopes: 'true', state: st,
+      prompt: localStorage.getItem('lo_gconsent') ? 'select_account' : 'consent' });
+    location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + p;
+  },
+  takeRedirectToken() {
+    const h = location.hash;
+    if (!/access_token=|error=/.test(h)) return false;
+    const p = new URLSearchParams(h.slice(1));
+    history.replaceState(null, '', location.pathname + location.search);
+    if (p.get('state') !== sessionStorage.getItem('lo_oauth_state')) return false;
+    sessionStorage.removeItem('lo_oauth_state');
+    if (!p.get('access_token')) throw new Error('Google-Anmeldung abgebrochen');
+    this.token = p.get('access_token'); this.exp = Date.now() + (Number(p.get('expires_in') || 3600) - 60) * 1000;
+    this.calOk = (p.get('scope') || '').includes('calendar.app.created');
+    localStorage.setItem('lo_gconsent', '1');
+    return true;
+  },
   connected() { return !!this.token && Date.now() < this.exp; },
   disconnect() {
     if (this.token) try { google.accounts.oauth2.revoke(this.token, () => {}); } catch { /* egal */ }
