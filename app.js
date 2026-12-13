@@ -56,7 +56,7 @@ const TAX_CATS = {
 };
 const TABS = [
   ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'],
-  ['geld', '💶', 'Geld'], ['steuer', '🧾', 'Steuer'], ['dokumente', '📁', 'Dokumente'],
+  ['geld', '💶', 'Geld'], ['steuer', '🧾', 'Steuer'],
 ];
 
 /* ---------- Hilfen ---------- */
@@ -256,22 +256,32 @@ function vHome() {
   due.sort((a, b) => a[0].localeCompare(b[0]));
   const open = S.claims.filter(c => c.status !== 'erledigt');
   const ym = t.slice(0, 7);
-  const month = S.money.filter(m => (m.date || '').startsWith(ym));
+  const month = real(S.money.filter(m => (m.date || '').startsWith(ym)));
+  const yr = real(S.money.filter(m => (m.date || '').startsWith(ym.slice(0, 4))));
+  const yIn = yr.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), yOut = yr.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
+  const last6 = Array.from({ length: 6 }, (_, i) => { const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)) - 6 + i, 1); const p = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; const r = real(S.money.filter(m => (m.date || '').startsWith(p))); return [p, r.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), r.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0)]; });
+  const mx6 = Math.max(1, ...last6.map(x => Math.max(x[1], x[2])));
+  const cats = {}; for (const m of month) if (m.amountCents < 0) cats[m.category] = (cats[m.category] || 0) - m.amountCents;
+  const top3 = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const hour = new Date().getHours();
   const inc = month.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0);
   const out = month.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
   const fix = S.contracts.reduce((s, c) => s + monthly(c), 0);
   const y = new Date().getFullYear();
   const tax = S.tax.filter(x => x.year === y);
   return {
-    title: 'Übersicht', actions: `<a class="icon" href="#/einstellungen" aria-label="Einstellungen">⚙️</a>`,
+    title: hour < 11 ? 'Guten Morgen, Jo' : hour < 18 ? 'Hallo Jo' : 'Guten Abend, Jo', actions: `<a class="icon" href="#/einstellungen" aria-label="Einstellungen">⚙️</a>`,
     body: `<nav class="tiles">
       ${tile('#/vertraege', '🛡️', 'Verträge', `${S.contracts.length} · ${eur(fix)}/Mon.`)}
       ${tile('#/vertraege', '🚨', 'Schäden', open.length ? `${open.length} offen` : 'keine offenen')}
       ${tile('#/frist-edit/neu', '📅', 'Termin', 'in Kalender')}
       ${tile('#/geld', '💶', 'Geld', `${inc - out >= 0 ? '+' : ''}${eur(inc - out)}`)}
       ${tile('#/steuer', '🧾', `Steuer ${y}`, `${tax.length} Einträge`)}
-      ${tile('#/dokumente', '📁', 'Dokumente', `${S.docs.length} Dateien`)}
+      ${tile(`#/geld?p=j&m=${y}-01`, '📈', `Gewinn ${y}`, `${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}`)}
     </nav>
+    <section class="card"><div class="split"><h2>Letzte 6 Monate</h2><a class="small muted" href="#/geld?p=j&m=${y}-01">Jahr ›</a></div>
+      <div class="trend">${last6.map(([p, a, b]) => `<a href="#/geld?p=m&m=${p}" title="${eur(a)} / ${eur(b)}"><span class="bars"><i class="in" style="height:${Math.round(a / mx6 * 100)}%"></i><i class="out" style="height:${Math.round(b / mx6 * 100)}%"></i></span><small>${'JFMAMJJASOND'[Number(p.slice(5)) - 1]}</small></a>`).join('')}</div></section>
+    ${top3.length ? `<section class="card"><h2>Größte Ausgaben ${esc(monthName(ym))}</h2>${top3.map(([c, v]) => `<a class="bar out" href="#/geld?p=m&m=${ym}&f=aus&k=${encodeURIComponent(c)}"><div class="split"><span>${esc(c)}</span><span>${eur(v)}</span></div><i style="width:${Math.max(2, Math.round(v / top3[0][1] * 100))}%"></i></a>`).join('')}</section>` : ''}
     <section class="card"><div class="split"><h2>Bald fällig</h2><a class="small muted" href="#/fristen">alle Termine ›</a></div>
       ${due.length ? `<ul class="list">${due.map(([d, txt, h]) => `<li><a href="${h}"><span class="date ${d < t ? 'late' : ''}">${fd(d)}</span><span><b>${esc(txt)}</b><small>${relDay(d)}</small></span></a></li>`).join('')}</ul>` : '<p class="muted">Nichts in den nächsten 30 Tagen. 👍</p>'}
     </section>
@@ -386,23 +396,28 @@ function accounts() {
   return [...set].sort((a, b) => a === 'Bargeld' ? 1 : b === 'Bargeld' ? -1 : a.localeCompare(b));
 }
 const acctOf = m => m.acct || 'Bargeld';
+const isXfer = m => !!m.xfer || /^Umbuchung/.test(m.category || '');
+const real = rows => rows.filter(x => !isXfer(x));
+const BANKS = ['PSD Bank', 'C24 Smartkonto', 'PayPal', 'Sparkasse', 'Volksbank', 'ING', 'DKB', 'comdirect', 'N26', 'Commerzbank', 'Deutsche Bank', 'Postbank', 'Consorsbank'];
 function vMoney(_, q) {
   const per = q.get('p') || 'm';                        // m = Monat, j = Jahr
   const ym = q.get('m') || today().slice(0, 7);
   const [y, m] = ym.split('-').map(Number);
   const f = q.get('f') || 'alle', acc = q.get('a') || '', k = q.get('k');
-  const link = (o = {}) => '#/geld?' + new URLSearchParams({ p: per, m: ym, f, ...(acc ? { a: acc } : {}), ...(k ? { k } : {}), ...o }).toString().replace(/&?(a|k)=(?=&|$)/g, '');
+  const link = (o = {}) => '#/geld?' + new URLSearchParams({ p: per, m: ym, f, ...(acc ? { a: acc } : {}), ...(k ? { k } : {}), ...(q.get('sel') ? { sel: q.get('sel') } : {}), ...o }).toString().replace(/&?(a|k|sel)=(?=&|$)/g, '');
   const shift = n => { const d = per === 'j' ? new Date(y + n, m - 1, 1) : new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
   const prefix = per === 'j' ? String(y) : ym;
   const period = S.money.filter(x => (x.date || '').startsWith(prefix));
   const inAcc = acc ? period.filter(x => acctOf(x) === acc) : period;
-  const sum = (rows, sign) => rows.filter(x => sign > 0 ? x.amountCents > 0 : x.amountCents < 0).reduce((s, x) => s + Math.abs(x.amountCents), 0);
+  const sum = (rows, sign) => real(rows).filter(x => sign > 0 ? x.amountCents > 0 : x.amountCents < 0).reduce((s, x) => s + Math.abs(x.amountCents), 0);
   const inc = sum(inAcc, 1), out = sum(inAcc, -1);
-  const list = inAcc.filter(x => f === 'alle' || (f === 'ein' ? x.amountCents > 0 : x.amountCents < 0)).sort((a, b) => b.date.localeCompare(a.date) || (b.u || 0) - (a.u || 0));
-  const shown = k ? list.filter(x => x.category === k) : list;
+  const nX = inAcc.filter(isXfer).length;
+  const sel = q.get('sel') === '1', qs = (q.get('q') || '').toLowerCase();
+  const list = inAcc.filter(x => f === 'alle' || (f === 'um' ? isXfer(x) : !isXfer(x) && (f === 'ein' ? x.amountCents > 0 : x.amountCents < 0))).sort((a, b) => b.date.localeCompare(a.date) || (b.u || 0) - (a.u || 0));
+  const shown = (k ? list.filter(x => x.category === k) : list).filter(x => !qs || `${x.name} ${x.purpose} ${x.note} ${x.category}`.toLowerCase().includes(qs));
   const breakdown = (rows, title, cls) => {
     const cats = {};
-    for (const x of rows) cats[x.category] = (cats[x.category] || 0) + Math.abs(x.amountCents);
+    for (const x of real(rows)) cats[x.category] = (cats[x.category] || 0) + Math.abs(x.amountCents);
     const top = Object.entries(cats).sort((a, b) => b[1] - a[1]);
     if (!top.length) return '';
     const max = top[0][1], tot = top.reduce((s, x) => s + x[1], 0);
@@ -421,22 +436,26 @@ function vMoney(_, q) {
     trend = `<section class="card"><h2>Verlauf ${y}</h2><div class="trend">${months.map(([i, a, b]) => `<a href="#/geld?p=m&m=${y}-${pad(i + 1)}${acc ? '&a=' + encodeURIComponent(acc) : ''}" title="${eur(a)} / ${eur(b)}"><span class="bars"><i class="in" style="height:${Math.round(a / mx * 100)}%"></i><i class="out" style="height:${Math.round(b / mx * 100)}%"></i></span><small>${'JFMAMJJASOND'[i]}</small></a>`).join('')}</div><small class="muted">grün = Einnahmen, rot = Ausgaben · Monat antippen</small></section>`;
   }
   const chip = (o, label, on) => `<a class="chip ${on ? 'on' : ''}" href="${link(o)}">${label}</a>`;
-  const rowHtml = x => `<li><a href="#/geld-edit/${x.id}"><span class="date">${fd(x.date).slice(0, 6)}</span><span><b>${esc(x.name || x.category)}</b><small>${x.name ? esc(x.category) : esc(x.note)}${!acc && x.acct ? ' · ' + esc(x.acct) : ''}${x.purpose ? ' · ' + esc(x.purpose.slice(0, 40)) : ''}</small></span><span class="amt ${x.amountCents < 0 ? 'neg' : 'pos'}">${eur(x.amountCents)}</span></a></li>`;
+  const rowHtml = x => sel ? `<li><label class="selrow"><input type="checkbox" data-msel="${x.id}"><span class="date">${fd(x.date).slice(0, 6)}</span><span><b>${esc(x.name || x.category)}</b><small>${esc(x.category)}${x.acct ? ' · ' + esc(x.acct) : ''}</small></span><span class="amt ${x.amountCents < 0 ? 'neg' : 'pos'}">${eur(x.amountCents)}</span></label></li>` : `<li class="${isXfer(x) ? 'xfer' : ''}"><a href="#/geld-edit/${x.id}"><span class="date">${fd(x.date).slice(0, 6)}</span><span><b>${esc(x.name || x.category)}</b><small>${x.name ? esc(x.category) : esc(x.note)}${!acc && x.acct ? ' · ' + esc(x.acct) : ''}${x.purpose ? ' · ' + esc(x.purpose.slice(0, 40)) : ''}</small></span><span class="amt ${x.amountCents < 0 ? 'neg' : 'pos'}">${eur(x.amountCents)}</span></a></li>`;
   const title = per === 'j' ? `Jahr ${y}` : monthName(ym);
   return {
     title: 'Geld', fab: `#/geld-edit/neu?m=${ym}`,
     body: `<div class="chips">${chip({ p: 'm', k: '' }, 'Monat', per === 'm')}${chip({ p: 'j', k: '' }, 'Jahr', per === 'j')}</div>
     <div class="monthnav"><a class="btn small" href="${link({ m: shift(-1) })}">‹</a><b>${esc(title)}${acc ? ' · ' + esc(acc) : ''}</b><a class="btn small" href="${link({ m: shift(1) })}">›</a></div>
-    <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>Übrig</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div></section>
+    <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>${per === 'j' ? 'Gewinn ' + y : 'Übrig'}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${inc - out > 0 ? '+' : ''}${eur(inc - out)}</b></div></section>
+    ${nX ? `<p class="muted pad small">🔁 ${nX} Umbuchungen zwischen deinen eigenen Konten (z. B. an „Jaouher Mselmi“, Pocket, PayPal ↔ Bank) zählen nicht als Einnahme oder Ausgabe. <a href="${link({ f: 'um', k: '' })}">ansehen</a></p>` : ''}
     <div class="row quick"><label class="btn primary">📥 Kontoauszug<input class="vh" type="file" accept=".csv,.txt,.pdf,text/csv,text/plain,application/pdf" data-bankimport></label>
       <a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
     ${accCard}
     ${trend}
-    <div class="chips">${chip({ f: 'alle', k: '' }, 'Alle', f === 'alle')}${chip({ f: 'ein', k: '' }, '+ Einnahmen', f === 'ein')}${chip({ f: 'aus', k: '' }, '− Ausgaben', f === 'aus')}</div>
-    ${f !== 'aus' ? breakdown(inAcc.filter(x => x.amountCents > 0), 'Einnahmen nach Kategorie', 'in') : ''}
-    ${f !== 'ein' ? breakdown(inAcc.filter(x => x.amountCents < 0), 'Ausgaben nach Kategorie', 'out') : ''}
-    <section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2>${k ? `<a class="btn small" href="${link({ k: '' })}">alle zeigen</a>` : ''}</div>
-      ${shown.length ? `<ul class="list">${shown.slice(0, 300).map(rowHtml).join('')}</ul>${shown.length > 300 ? '<p class="muted small">Nur die neuesten 300 angezeigt.</p>' : ''}` : '<p class="muted">Keine Buchungen.</p>'}</section>`,
+    <div class="chips">${chip({ f: 'alle', k: '' }, 'Alle', f === 'alle')}${chip({ f: 'ein', k: '' }, '+ Einnahmen', f === 'ein')}${chip({ f: 'aus', k: '' }, '− Ausgaben', f === 'aus')}${nX ? chip({ f: 'um', k: '' }, '🔁 Umbuchungen', f === 'um') : ''}</div>
+    ${f === 'um' ? '' : f !== 'aus' ? breakdown(inAcc.filter(x => x.amountCents > 0), 'Einnahmen nach Kategorie', 'in') : ''}
+    ${f !== 'ein' && f !== 'um' ? breakdown(inAcc.filter(x => x.amountCents < 0), 'Ausgaben nach Kategorie', 'out') : ''}
+    <section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2><span>${k ? `<a class="btn small" href="${link({ k: '' })}">alle</a> ` : ''}<a class="btn small" href="${link(sel ? { sel: '' } : { sel: '1' })}">${sel ? 'Fertig' : '🗑️ Auswählen'}</a></span></div>
+      <form data-msearch class="search"><input name="q" type="search" placeholder="Suchen (Name, Zweck, Kategorie)" value="${esc(q.get('q') || '')}"></form>
+      ${sel ? `<div class="row"><button class="btn small" data-act="mselAll">Alle angezeigten wählen</button><button class="btn small danger" data-act="mselDel">Ausgewählte löschen</button></div>` : ''}
+      ${shown.length ? `<ul class="list">${shown.slice(0, 400).map(rowHtml).join('')}</ul>${shown.length > 400 ? '<p class="muted small">Nur die neuesten 400 angezeigt – Monat oder Kategorie wählen.</p>' : ''}` : '<p class="muted">Keine Buchungen.</p>'}</section>
+    ${(() => { const ks = S.docs.filter(d => d.kind === 'kontoauszug' && (!acc || d.acct === acc)); return ks.length ? `<details class="card"><summary>📂 Kontoauszüge${acc ? ' ' + esc(acc) : ''} (${ks.length})</summary><ul class="list">${ks.map(d => docRow(d)).join('')}</ul><p class="muted small">Die Original-Auszüge – kommen mit ins ZIP für ELSTER.</p></details>` : ''; })()}`,
   };
 }
 function vMoneyEdit(id, q) {
@@ -454,14 +473,19 @@ function vMoneyEdit(id, q) {
 
 /* ---------- Kontoauszug-Import ---------- */
 let importDraft = null;
-function buildDraft(st, fileName, parsed) {
-  const rows = markDuplicates(parsed || statementRows(st), S.money).map(r => {
-    const s = suggestCategory(r, S.rules, S.contracts);
-    const tax = suggestTax(r, S.contracts);
-    const skip = r.dup || r.transfer;
+function buildDraft(st, fileName, parsed, acct = '') {
+  let base = parsed || statementRows(st);
+  // PayPal-Zahlungen, die schon als Bank-/Kartenbuchung da sind, nicht doppelt zählen
+  const other = S.money.filter(m => acct ? m.acct !== acct : m.src !== 'paypal');
+  if (/paypal/i.test(acct)) markCrossDuplicates(base, other);
+  const rows = markDuplicates(base, S.money).map(r => {
+    if (r.transfer || r.own) r.xfer = true;
+    const s = r.transfer ? { category: r.amountCents > 0 ? 'Umbuchung (Eingang)' : 'Umbuchung', why: 'Bank ↔ PayPal' } : suggestCategory(r, S.rules, S.contracts);
+    const tax = r.xfer || r.dupOther ? null : suggestTax(r, S.contracts);
+    const skip = r.dup || r.dupOther;
     return { ...r, category: s.category, why: s.why, include: !skip, changed: false, tax: tax || 'sonstiges', taxOn: !!tax && !skip };
   });
-  importDraft = { st, fileName, rows, account: parsed ? (importDraft?.account || '') : detectAccount(st, fileName) };
+  importDraft = { st, fileName, rows, account: acct };
 }
 function catOptions(sel, isIn) {
   return (isIn ? MONEY_IN : MONEY_OUT).map(c => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
@@ -478,20 +502,24 @@ function vImport() {
     title: 'Kontoauszug prüfen', back: '#/geld',
     body: `<section class="card"><b>${esc(fileName)}</b><small>${rows.length} Buchungen erkannt${dups ? ` · ${dups} schon vorhanden (abgewählt)` : ''}</small>
       ${st ? `<small>Erkannt als: ${st.source === 'paypal' ? 'PayPal' : 'Bank-Export'}</small>` : `<small>${importDraft.pdf ? 'Aus PDF gelesen' : 'Aus kopiertem Text'} – bitte Beträge und Datum kurz prüfen (± tippen dreht das Vorzeichen).</small>`}
-      ${rows.some(r => r.viaPaypal) ? '<p class="warn small">Tipp: Buchungen an „PayPal“ sind hier nur Sammelbeträge. Wenn du auch deinen PayPal-Export importierst, diese hier abwählen – sonst zählen sie doppelt.</p>' : ''}
       ${st ? `<details><summary>Spalten anpassen</summary>
         <label class="field"><span>Datum</span>${sel('date')}</label><label class="field"><span>Betrag</span>${sel('amount')}</label>
         <label class="field"><span>Name (Empfänger / Auftraggeber)</span>${sel('name')}</label><label class="field"><span>Verwendungszweck</span>${sel('purpose')}</label>
       </details>` : ''}</section>
-    <section class="card"><label class="field" style="margin:0"><span>Konto (z. B. Sparkasse, ING, PayPal)</span><input data-impacct list="acctlist" value="${esc(importDraft.account)}" placeholder="z. B. Sparkasse Giro"></label>
-      <datalist id="acctlist">${accounts().map(a => `<option value="${esc(a)}">`).join('')}<option value="PayPal"></datalist></section>
+    <section class="card"><h2>Welche Bank?</h2>${importDraft.account ? `<p class="small">Erkannt: <b>${esc(importDraft.account)}</b> – stimmt das? Sonst unten wählen.</p>` : '<p class="small warn">Bank nicht erkannt – bitte wählen.</p>'}
+      <div class="chips wrap">${[...new Set([...accounts().filter(a => a !== 'Bargeld'), ...BANKS])].slice(0, 14).map(a => `<button class="chip ${a === importDraft.account ? 'on' : ''}" data-act="impbank" data-v="${esc(a)}">${esc(a)}</button>`).join('')}</div>
+      <label class="field" style="margin:0"><span>oder Name eintippen</span><input data-impacct list="acctlist" value="${esc(importDraft.account)}" placeholder="z. B. Sparkasse Giro"></label>
+      <datalist id="acctlist">${accounts().map(a => `<option value="${esc(a)}">`).join('')}</datalist></section>
+    ${importDraft.check ? (importDraft.check.expect === importDraft.check.got ? `<p class="card small ok">✅ Vollständig: Summe aller ${rows.length} Buchungen passt genau zu Start- und Endsaldo im Auszug.</p>` : `<p class="card small warn">⚠️ Summe passt nicht zum Saldo (Differenz ${eur(importDraft.check.expect - importDraft.check.got)}) – evtl. fehlen Buchungen.</p>`) : ''}
+    ${rows.some(r => r.dupOther) ? `<p class="card small">🅿️ ${rows.filter(r => r.dupOther).length} PayPal-Zahlungen stehen schon als Bank-/Kartenbuchung drin und sind abgewählt (sonst doppelt).</p>` : ''}
+    ${rows.some(r => r.xfer) ? `<p class="card small">🔁 ${rows.filter(r => r.xfer).length} Umbuchungen (eigene Konten / PayPal ↔ Bank) – werden übernommen, zählen aber nicht als Einnahme/Ausgabe.</p>` : ''}
     <section class="card grid3"><div><small>Auswahl</small><b>${n}</b></div><div><small>+ Einnahmen</small><b class="pos">${eur(inc)}</b></div><div><small>− Ausgaben</small><b class="neg">${eur(out)}</b></div></section>
     ${nTax ? `<p class="card small">🧾 <b>${nTax} Buchung(en)</b> sind vermutlich steuerlich interessant und werden automatisch unter „Steuer“ eingetragen. Haken entfernen, wenn nicht.</p>` : ''}
     <p class="muted pad small">Kategorien sind vorgeschlagen. Tippe eine an, um sie zu ändern – die App merkt sich das für diesen Namen und wendet es auf gleiche Buchungen an.</p>
     <section class="card"><ul class="list imp">${rows.map((r, i) => `<li class="${r.dup ? 'dup' : ''}">
       <input type="checkbox" data-impinc="${i}" ${r.include ? 'checked' : ''} aria-label="übernehmen">
       <div class="impmain"><div class="split"><b>${esc(r.name || r.text || 'Ohne Namen')}</b><span class="amt ${r.amountCents < 0 ? 'neg' : 'pos'}">${st ? '' : `<button class="icon flip" data-act="impflip" data-i="${i}" aria-label="Vorzeichen ändern">±</button>`}${eur(r.amountCents)}</span></div>
-        <small>${fd(r.date)}${r.purpose ? ' · ' + esc(r.purpose.slice(0, 70)) : ''}${r.dup ? ' · <b>schon importiert</b>' : ''}${r.transfer ? ' · <b>Umbuchung PayPal ↔ Bank</b>' : ''}${r.viaPaypal ? ' · PayPal' : ''}</small>
+        <small>${fd(r.date)}${r.purpose ? ' · ' + esc(r.purpose.slice(0, 70)) : ''}${r.dup ? ' · <b>schon importiert</b>' : ''}${r.dupOther ? ' · <b>schon über Bank</b>' : ''}${r.xfer ? ' · <b>🔁 Umbuchung</b>' : ''}${r.viaPaypal ? ' · PayPal' : ''}</small>
         <select data-impcat="${i}" class="${r.why || r.changed ? '' : 'unsure'}">${catOptions(r.category, r.amountCents > 0)}</select>
         ${r.amountCents < 0 ? `<div class="taxrow ${r.taxOn ? 'on' : ''}"><label><input type="checkbox" data-imptax="${i}" ${r.taxOn ? 'checked' : ''}> 🧾 Steuer</label>${r.taxOn ? `<select data-imptaxcat="${i}">${opts(TAX_CATS, r.tax)}</select>` : ''}</div>` : ''}</div></li>`).join('')}</ul></section>
     <div class="stickybar"><button class="btn primary" data-act="commitImport" ${n ? '' : 'disabled'}>${n} Buchungen übernehmen${nTax ? ` (${nTax} → Steuer)` : ''}</button></div>`,
@@ -564,9 +592,7 @@ function vTax(_, q) {
       const n = S.docs.filter(d => d.taxId === t.id).length;
       return `<li><a href="#/steuer-edit/${t.id}"><span><b>${esc(t.title)}</b><small>${esc(TAX_CATS[t.category]?.[0] || t.category)} · ${fd(t.date)} · ${n ? n + ' Datei' + (n > 1 ? 'en' : '') : '<span class="late">kein Beleg</span>'}</small></span><span class="amt">${t.amountCents ? eur(t.amountCents) : ''}</span></a></li>`;
     }).join('')}</ul>` : '<p class="muted">Fotografiere Rechnungen und Bescheinigungen direkt, wenn du sie bekommst – dann ist im nächsten Jahr alles fertig.</p>'}</section>
-    ${(() => { const ks = S.docs.filter(d => d.kind === 'kontoauszug' && Number(d.year) === y); return `<section class="card"><h2>Kontoauszüge ${y} (${ks.length})</h2>
-      ${ks.length ? `<ul class="list">${ks.map(d => docRow(d)).join('')}</ul>` : '<p class="muted small">Importierte CSV-Auszüge landen automatisch hier. PDF-Auszüge kannst du hier ablegen – sie kommen mit ins ZIP für ELSTER.</p>'}
-      <div class="row"><label class="btn small">📄 Kontoauszug (PDF) ablegen<input class="vh" type="file" accept="application/pdf,image/*,.csv" multiple data-upload="${esc(new URLSearchParams({ kind: 'kontoauszug', year: y }).toString())}"></label></div></section>`; })()}
+    <p class="muted pad small">📂 Deine Kontoauszüge liegen jetzt unter <a href="#/geld?p=j&m=${y}-01">Geld</a> beim jeweiligen Konto – sie kommen automatisch mit ins ZIP für ELSTER.</p>
     <details class="card"><summary>So kommt es zu ELSTER</summary><p class="muted">Das ZIP enthält eine Übersicht (HTML und CSV für Excel) mit Summen pro Formular und alle Belege. In Mein ELSTER trägst du die Summen in die genannten Anlagen ein und lädst Belege nur hoch, wenn das Finanzamt sie verlangt. Das ist keine Steuerberatung – prüf die Zuordnung bitte selbst.</p></details>`,
   };
 }
@@ -632,7 +658,8 @@ function vSettings() {
   const st = { ok: '✅ Mit Google Drive synchronisiert', syncing: '🔄 Synchronisiere …', auth: '⚠️ Nicht verbunden', error: '⚠️ Fehler beim Synchronisieren', offline: '⚠️ Nicht verbunden' }[Store.status];
   return {
     title: 'Einstellungen', back: '#/home',
-    body: `<section class="card"><h2>Speicher</h2>
+    body: `<a class="card linkcard" href="#/dokumente">📁 Alle Dokumente ansehen ›</a>
+    <section class="card"><h2>Speicher</h2>
       ${Store.demo ? '<p class="warn">Demo-Modus: Daten liegen nur in diesem Browser. Für Google Drive die Client-ID in config.js eintragen (siehe Anleitung).</p>' : `<p>${st}</p><p class="muted small">Deine Daten liegen in Google Drive im Ordner „Mein Leben“ – verschlüsselt. Google kann sie nicht lesen. Tägliche Sicherungen: Unterordner „Sicherungen“ (30 Tage).</p>`}
       <div class="row"><button class="btn" data-act="gconnect">🔄 Jetzt synchronisieren</button></div></section>
     <section class="card"><h2>Google Kalender</h2>
@@ -794,6 +821,12 @@ async function afterConnect() {
 }
 document.addEventListener('submit', async e => {
   const f = e.target;
+  if (f.dataset.msearch !== undefined) {
+    e.preventDefault();
+    const h = location.hash.split('?'), p = new URLSearchParams(h[1] || '');
+    const v = new FormData(f).get('q'); v ? p.set('q', v) : p.delete('q');
+    go(h[0] + '?' + p.toString()); return;
+  }
   if (f.dataset.login) {
     e.preventDefault();
     const d = new FormData(f), btn = f.querySelector('[type=submit]');
@@ -895,18 +928,21 @@ document.addEventListener('change', async e => {
     try {
       if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
         toast('Lese PDF-Kontoauszug …');
-        const text = await pdfText(await file.arrayBuffer(), 60);
-        const rows = parsePastedText(text, new Date());
-        if (!rows.length) throw new Error('Im PDF wurden keine Buchungen erkannt. Ist es ein eingescanntes Bild? Dann bitte CSV-Export nutzen.');
+        const text = await pdfText(await file.arrayBuffer(), 400);
+        const res = parseStatementPdfText(text);
+        if (!res.rows.length) throw new Error('Im PDF wurden keine Buchungen erkannt. Ist es ein eingescanntes Bild? Dann bitte CSV-Export nutzen.');
         importDraft = null;
-        buildDraft(null, file.name, rows);
-        importDraft.account = detectAccount({ pre: text.slice(0, 3000), cols: {}, data: [] }, file.name).replace(/ …\w+$/, '') || '';
+        const acct = detectPdfAccount(text, res.format, file.name).replace(/ …\w+$/, '');
+        buildDraft(null, file.name, res.rows, acct);
+        importDraft.account = acct;
+        importDraft.format = res.format;
+        if (res.start != null && res.end != null) importDraft.check = { expect: res.end - res.start, got: res.rows.reduce((s, r) => s + r.amountCents, 0) };
         importDraft.file = file; importDraft.pdf = true;
         go('#/import');
         return;
       }
       const st = readStatement(decodeBankFile(await file.arrayBuffer()));
-      buildDraft(st, file.name);
+      buildDraft(st, file.name, null, detectAccount(st, file.name).replace(/ …\w+$/, ''));
       importDraft.file = file;
       if (!importDraft.rows.length) throw new Error('Keine Buchungen gefunden. Bitte unter „Spalten anpassen“ prüfen.');
       go('#/import');
@@ -983,13 +1019,13 @@ document.addEventListener('click', async e => {
     }
     else if (a === 'commitImport' && importDraft) {
       const rows = importDraft.rows.filter(r => r.include);
-      const saved = Store.saveMany('money', rows.map(r => ({ date: r.date, amountCents: r.amountCents, category: r.category, note: (r.name || r.purpose || '').slice(0, 80), name: r.name, purpose: r.purpose, imp: r.imp, src: r.src || 'bank', acct: importDraft.account || (r.src === 'paypal' ? 'PayPal' : 'Girokonto') })));
+      const saved = Store.saveMany('money', rows.map(r => ({ date: r.date, amountCents: r.amountCents, category: r.category, note: (r.name || r.purpose || '').slice(0, 80), name: r.name, purpose: r.purpose, imp: r.imp, src: r.src || 'bank', acct: importDraft.account || (r.src === 'paypal' ? 'PayPal' : 'Girokonto'), ...(r.xfer ? { xfer: true } : {}) })));
       for (const r of rows) if (r.changed && r.name) upsertRule(r.name, r.category);
       const taxRows = rows.map((r, i) => [r, saved[i]]).filter(([r]) => r.taxOn && r.amountCents < 0);
       if (taxRows.length) linkTax(taxRows.map(([r, m]) => [m, r.tax]));
       const last = rows.map(r => r.date).sort().pop();
       if (importDraft.file) {
-        try { await Store.addDoc(await importDraft.file.arrayBuffer(), importDraft.file.name, importDraft.pdf ? 'application/pdf' : 'text/csv', { kind: 'kontoauszug', year: last.slice(0, 4) }); } catch { /* nicht kritisch */ }
+        try { await Store.addDoc(await importDraft.file.arrayBuffer(), importDraft.file.name, importDraft.pdf ? 'application/pdf' : 'text/csv', { kind: 'kontoauszug', year: last.slice(0, 4), acct: importDraft.account }); } catch { /* nicht kritisch */ }
       }
       importDraft = null;
       toast(`${rows.length} Buchungen übernommen${taxRows.length ? `, ${taxRows.length} davon in Steuer` : ''}`);
@@ -1023,6 +1059,15 @@ document.addEventListener('click', async e => {
       const cat = suggestTax({ name: m.name || m.note || '', purpose: m.purpose || '', text: '', amountCents: m.amountCents }, S.contracts) || 'sonstiges';
       const [t] = linkTax([[m, cat]]);
       toast('In Steuer eingetragen – Kategorie prüfen und Beleg anhängen'); S = Store.state; go(`#/steuer-edit/${t.id}`);
+    }
+    else if (a === 'impbank' && importDraft) { importDraft.account = b.dataset.v; const keep = window.scrollY; route(); window.scrollTo(0, keep); }
+    else if (a === 'mselAll') { document.querySelectorAll('[data-msel]').forEach(x => { x.checked = true; }); }
+    else if (a === 'mselDel') {
+      const ids = [...document.querySelectorAll('[data-msel]:checked')].map(x => x.dataset.msel);
+      if (!ids.length) return toast('Nichts ausgewählt', true);
+      if (!confirm(`${ids.length} Buchung(en) wirklich löschen?`)) return;
+      Store.removeMany ? Store.removeMany('money', ids) : ids.forEach(id => Store.remove('money', id));
+      toast(`${ids.length} gelöscht`); S = Store.state; route();
     }
     else if (a === 'delRule') { Store.remove('rules', b.dataset.id); reload(); }
     else if (a === 'delDoc') {

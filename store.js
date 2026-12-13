@@ -351,6 +351,14 @@ const Store = {
     this.changed();
   },
 
+  removeMany(col, ids) {
+    const set = new Set(ids), now = Date.now();
+    this.state[col] = this.state[col].filter(x => !set.has(x.id));
+    for (const id of ids) this.state.deleted[id] = now;
+    if (col === 'money') for (const t of this.state.tax) if (set.has(t.moneyId)) { t.moneyId = ''; t.u = now; }
+    this.changed();
+  },
+
   /* Dokumente */
   async addDoc(bytes, name, mime, link) {
     const id = rid();

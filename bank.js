@@ -53,6 +53,7 @@ const COLUMN_RULES = {
   currency: [/^waehrung$/, /^currency$/],
   txid: [/^transaktionscode$/, /^transactionid$/],
   ownIban: [/^auftragskonto$/, /^ibanauftragskonto$/, /^kontonummerauftragskonto/],
+  acctName: [/^kontoname$/, /^bezeichnungauftragskonto$/],
 };
 const EXCLUDE = {
   amount: /saldo|ursprung|auslagen|fremdwaehrung|kontostand|gebuehr|versand|versicherung|steuer|shipping|insurance|tax/,
@@ -135,6 +136,9 @@ function statementRows(st) {
       if (!purpose) purpose = text.replace(/^.*Buchungstext:\s*/i, '');
     }
     const row = { date, amountCents: amount, name: name.replace(/\s+/g, ' ').trim(), purpose: purpose.replace(/\s+/g, ' ').trim(), text: text.trim(), src: st.source || 'bank' };
+    if (/umbuchung/i.test(row.text) || OWN_NAMES.test(row.name) || (/umbuchung/i.test(row.purpose) && OWN_NAMES.test(r.join(' ')))) row.own = true;
+    const ppm = row.name.match(/^paypal\s*\*\s*(.+)$/i);
+    if (ppm) { row.name = ppm[1].trim() + ' (PayPal)'; row.viaPaypal = true; }
     // PayPal: Auf-/Abbuchungen vom Bankkonto sind nur Umbuchungen (stehen schon im Bank-Auszug)
     if (row.src === 'paypal' && PAYPAL_TRANSFER.test(`${row.text} ${row.name}`)) row.transfer = true;
     if (row.src === 'bank' && /paypal/i.test(row.name)) row.viaPaypal = true;
@@ -248,6 +252,7 @@ function suggestCategory(r, rules, contracts) {
   const hay = `${r.name} ${r.purpose} ${r.text || ''}`;
   const lower = nk(hay);
   const isIn = r.amountCents > 0;
+  if (r.own) return { category: isIn ? 'Umbuchung (Eingang)' : 'Umbuchung', why: 'eigenes Konto' };
   const fits = cat => MONEY_IN.includes(cat) === isIn;
   // 1. eigene, gelernte Regeln (längste Übereinstimmung zuerst)
   const own = [...rules].sort((a, b) => b.match.length - a.match.length).find(x => x.match && lower.includes(nk(x.match)) && fits(x.category));
@@ -376,6 +381,7 @@ function parseReceipt(text, fileName, contracts) {
 function detectAccount(st, fileName) {
   if (!st) return '';
   if (st.source === 'paypal') return 'PayPal';
+  if (st.cols && st.cols.acctName !== undefined) { const n = (st.data.find(r => r[st.cols.acctName]) || [])[st.cols.acctName]; if (n) return n.trim(); }
   const hay = `${st.pre || ''} ${fileName || ''}`.toLowerCase();
   const banks = [['ing', /\bing\b|ing-diba|umsatzanzeige/], ['DKB', /\bdkb\b|kontostand vom/], ['Sparkasse', /sparkasse|\bspk\b|camt/], ['comdirect', /comdirect/],
     ['Volksbank', /volksbank|raiffeisen|\bvr[ -]?bank|bezeichnung auftragskonto/], ['N26', /\bn26\b/], ['Postbank', /postbank/], ['Commerzbank', /commerzbank/],
@@ -388,4 +394,96 @@ function detectAccount(st, fileName) {
   if (!iban) iban = ((st.pre || '').match(/DE\d{2}[\d ]{12,30}/) || [''])[0];
   const tail = iban.replace(/\s/g, '').slice(-4);
   return (name || 'Girokonto') + (tail ? ` …${tail}` : '');
+}
+
+/* ---------- Spezielle PDF-Formate ---------- */
+const OWN_NAMES = /jaouher\s+mselmi|mselmi\s+jaouher/i;
+function detectPdfFormat(text) {
+  if (/Transaktions(übersicht|uebersicht)/i.test(text) && /Brutto\s+Geb(ü|ue)hr\s+Netto/i.test(text)) return 'paypal';
+  if (/Ums(ä|ae)tze/i.test(text) && /(Endsaldo|Startsaldo|Filterparameter)/i.test(text)) return 'vr';
+  return 'generic';
+}
+// Volksbank/Raiffeisen/PSD „Umsätze“-PDF: Kopfzeile „Name  ±Betrag EUR“, dann „IBAN  Datum“, dann Verwendungszweck
+function parseVrPdf(text) {
+  const lines = text.split(/\n/).map(x => x.replace(/\s+/g, ' ').trim());
+  const out = []; let cur = null; let start = null, end = null;
+  const head = /^(.*?)\s*([+-]\d{1,3}(?:\.\d{3})*,\d{2}) ?EUR$/;
+  const flush = () => { if (cur && cur.date) out.push(cur); cur = null; };
+  for (const l of lines) {
+    if (!l) continue;
+    if (/Seite \d+ von \d+|Wir machen den Weg frei|Genossenschaftlichen FinanzGruppe/i.test(l)) continue;
+    let m;
+    if ((m = l.match(/\((Endsaldo|Startsaldo)\)\s*([+-][\d.]+,\d{2})/))) { const v = parseAmount(m[2]); if (/End/.test(m[1])) end = v; else start = v; continue; }
+    if ((m = l.match(head)) && !/saldo/i.test(l)) {
+      flush();
+      cur = { name: m[1].trim(), amountCents: parseAmount(m[2]), date: null, purpose: '' };
+      continue;
+    }
+    if (!cur) continue;
+    if (!cur.date) {
+      const ds = l.match(/\d{2}\.\d{2}\.\d{4}/g);
+      if (ds) { cur.date = parseDate(ds[ds.length - 1]); const iban = l.match(/^[A-Z]{2}\d{2}[A-Z0-9]+/); if (iban) cur.iban = iban[0]; continue; }
+    }
+    cur.purpose = (cur.purpose + ' ' + l).trim();
+  }
+  flush();
+  for (const r of out) {
+    r.text = '';
+    r.purpose = r.purpose.replace(/\s*(EREF|MREF|CRED|IBAN|BIC):.*$/i, '').trim();
+    const pp = r.purpose.match(/Ihr Einkauf bei (.+?)(?:\s*$)/i);
+    if (/paypal/i.test(r.name)) { r.viaPaypal = true; if (pp) { r.name = pp[1].replace(/\s*,.*$/, '').trim() + ' (PayPal)'; } }
+    if (OWN_NAMES.test(r.name)) r.own = true;
+    r.src = 'bank';
+  }
+  return { rows: out, start, end };
+}
+// PayPal „Transaktionsübersicht“-PDF
+function parsePaypalPdf(text) {
+  const lines = text.split(/\n/).map(x => x.replace(/\s+/g, ' ').trim());
+  const out = []; let buf = [];
+  const re = /^(\d{2}\.\d{2}\.\d{4})\s*(.*?)\s*(Abgeschlossen|Ausstehend|Storniert|Abgelehnt|Zurückerstattet|Rückgängig gemacht|Teilweise erstattet)\s+([A-Z]{3})\s+(-?[\d.]+,\d{2})\s+(-?[\d.]+,\d{2})\s+(-?[\d.]+,\d{2})/;
+  for (const l of lines) {
+    if (!l || /^Seite \d+|^Datum Beschreibung|bis \w+ \d{2}, \d{4}|^Transaktions(übersicht|uebersicht)$|@|^Jaouher Mselmi$/i.test(l)) continue;
+    if (/^ID:/.test(l)) { buf = []; continue; }
+    const m = l.match(re);
+    if (!m) { buf.push(l); continue; }
+    const desc = [...buf, m[2]].join(' ').replace(/\s+/g, ' ').trim();
+    buf = [];
+    const [type, ...rest] = desc.split(':');
+    const merchant = rest.join(':').trim();
+    const row = { date: parseDate(m[1]), status: m[3], currency: m[4], amountCents: parseAmount(m[5]), fee: parseAmount(m[6]), name: merchant || type.trim(), purpose: type.trim(), text: desc, src: 'paypal' };
+    if (row.currency !== 'EUR' || row.status !== 'Abgeschlossen') continue;
+    if (/autorisierung|einbehaltung|freigabe/i.test(type)) continue;              // nur Vormerkungen
+    if (/bankgutschrift|abbuchung|auszahlung|einzahlung|w(ä|ae)hrungsumrechnung|guthabenaufladung|ach-|kreditkarte/i.test(type)) { row.transfer = true; }
+    row.purpose = type.replace(/^Transaktions(übersicht|uebersicht)\s*/i, '').trim();
+    out.push(row);
+  }
+  return { rows: out };
+}
+// Abgleich: Buchungen, die es in einem anderen Konto schon gibt (z. B. PayPal ↔ Bank)
+function markCrossDuplicates(rows, existing) {
+  const pool = existing.map(m => ({ d: new Date(m.date + 'T12:00:00').getTime(), a: m.amountCents, used: false }));
+  for (const r of rows) {
+    if (r.src !== 'paypal' || r.transfer) continue;
+    const d = new Date(r.date + 'T12:00:00').getTime();
+    const hit = pool.find(p => !p.used && p.a === r.amountCents && Math.abs(p.d - d) <= 6 * 864e5);
+    if (hit) { hit.used = true; r.dupOther = true; }
+  }
+  return rows;
+}
+function parseStatementPdfText(text) {
+  const f = detectPdfFormat(text);
+  if (f === 'vr') return { format: 'vr', ...parseVrPdf(text) };
+  if (f === 'paypal') return { format: 'paypal', ...parsePaypalPdf(text) };
+  return { format: 'generic', rows: parsePastedText(text, new Date()) };
+}
+
+function detectPdfAccount(text, format, fileName) {
+  if (format === 'paypal') return 'PayPal';
+  const t = text.slice(0, 4000);
+  const iban = (t.match(/IBAN\s+([A-Z]{2}\d{2}[\d ]{10,30})/) || [])[1] || (fileName.match(/DE\d{20}/) || [''])[0];
+  const tail = iban ? ' …' + iban.replace(/\s/g, '').slice(-4) : '';
+  if (/\bPSD\b|GENODEF1P17/i.test(t)) return 'PSD Bank' + tail;
+  if (format === 'vr') return 'Volksbank' + tail;
+  return detectAccount({ pre: t, cols: {}, data: [] }, fileName);
 }

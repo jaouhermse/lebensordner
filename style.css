@@ -159,3 +159,11 @@ small.inl { display: inline; }
 .trend .bars i { width: 40%; border-radius: 3px 3px 0 0; min-height: 1px; }
 .trend i.in { background: var(--pos); } .trend i.out { background: var(--neg); }
 .trend small { font-size: 11px; }
+.list li.xfer{opacity:.55}
+.selrow{display:flex;align-items:center;gap:.6rem;padding:.55rem 0;width:100%}
+.selrow input{width:1.2rem;height:1.2rem;flex:none}
+.selrow>span:nth-child(3){flex:1;min-width:0}
+.search{margin:.4rem 0}.search input{width:100%}
+.chips.wrap{flex-wrap:wrap;overflow:visible}
+button.chip{border:1px solid var(--line,#ddd);background:none;font:inherit}
+.ok{color:#0a7d3b}
