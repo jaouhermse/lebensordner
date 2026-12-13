@@ -160,7 +160,7 @@ function pastedDate(line, ref) {
   if (m && MONTHS[m[2]]) { const d = +m[1]; return m[3] ? ymd(+m[3], MONTHS[m[2]], d) : back(MONTHS[m[2]], d); }
   return null;
 }
-const AMOUNT_RE = /([+\-−–]\s?)?(\d{1,3}(?:[.\s]\d{3})*|\d+),(\d{2})\s?(€|eur)?/i;
+const AMOUNT_RE = /([+\-−–]\s?)?(\d{1,3}(?:[.\s]\d{3})*|\d+),(\d{2})\s?(€|eur)?(\s?[+\-−–](?=\s|$)|\s[SH](?=\s|$))?/i;
 function parsePastedText(text, ref = new Date()) {
   const lines = text.split(/\r?\n/).map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const out = []; let curDate = null, buf = [];
@@ -173,11 +173,12 @@ function parsePastedText(text, ref = new Date()) {
       if (dt && line.length < 30) { curDate = dt; continue; }
       buf.push(line); continue;
     }
-    const sign = (am[1] || '').trim();
+    const trail = (am[5] || '').trim().toUpperCase();
+    const sign = (am[1] || '').trim() || (trail === 'H' ? '+' : trail === 'S' ? '-' : trail);
     let cents = Number(am[2].replace(/[.\s]/g, '')) * 100 + Number(am[3]);
     const signed = sign !== '';
     if (!sign || /[\-−–]/.test(sign)) cents = -cents;
-    const before = line.slice(0, am.index).replace(/[\s|·•]+$/, '').trim();
+    const before = line.slice(0, am.index).replace(/\b\d{1,2}\.\d{1,2}\.(\d{2,4})?/g, ' ').replace(/^(mo|di|mi|do|fr|sa|so)\.?,?\s/i, '').replace(/[\s|·•]+$/, '').replace(/\s+/g, ' ').trim();
     const parts = [...buf, before].filter(x => x && !AMOUNT_RE.test(x) && !/^(lastschrift|kartenzahlung|überweisung|ueberweisung|gutschrift|dauerauftrag|zahlung|payment|abgeschlossen|completed)$/i.test(x));
     const date = dt || buf.map(b => pastedDate(b, ref)).find(Boolean) || curDate || pastedDate('heute', ref);
     const name = (parts.find(p => !pastedDate(p, ref)) || '').slice(0, 80);

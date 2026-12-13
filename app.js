@@ -428,7 +428,7 @@ function vMoney(_, q) {
     body: `<div class="chips">${chip({ p: 'm', k: '' }, 'Monat', per === 'm')}${chip({ p: 'j', k: '' }, 'Jahr', per === 'j')}</div>
     <div class="monthnav"><a class="btn small" href="${link({ m: shift(-1) })}">‹</a><b>${esc(title)}${acc ? ' · ' + esc(acc) : ''}</b><a class="btn small" href="${link({ m: shift(1) })}">›</a></div>
     <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>Übrig</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div></section>
-    <div class="row quick"><label class="btn primary">📥 CSV-Import<input class="vh" type="file" accept=".csv,.txt,text/csv,text/plain" data-bankimport></label>
+    <div class="row quick"><label class="btn primary">📥 Kontoauszug<input class="vh" type="file" accept=".csv,.txt,.pdf,text/csv,text/plain,application/pdf" data-bankimport></label>
       <a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
     ${accCard}
     ${trend}
@@ -477,7 +477,7 @@ function vImport() {
   return {
     title: 'Kontoauszug prüfen', back: '#/geld',
     body: `<section class="card"><b>${esc(fileName)}</b><small>${rows.length} Buchungen erkannt${dups ? ` · ${dups} schon vorhanden (abgewählt)` : ''}</small>
-      ${st ? `<small>Erkannt als: ${st.source === 'paypal' ? 'PayPal' : 'Bank-Export'}</small>` : '<small>Aus kopiertem Text – bitte Beträge und Datum kurz prüfen (± tippen dreht das Vorzeichen).</small>'}
+      ${st ? `<small>Erkannt als: ${st.source === 'paypal' ? 'PayPal' : 'Bank-Export'}</small>` : `<small>${importDraft.pdf ? 'Aus PDF gelesen' : 'Aus kopiertem Text'} – bitte Beträge und Datum kurz prüfen (± tippen dreht das Vorzeichen).</small>`}
       ${rows.some(r => r.viaPaypal) ? '<p class="warn small">Tipp: Buchungen an „PayPal“ sind hier nur Sammelbeträge. Wenn du auch deinen PayPal-Export importierst, diese hier abwählen – sonst zählen sie doppelt.</p>' : ''}
       ${st ? `<details><summary>Spalten anpassen</summary>
         <label class="field"><span>Datum</span>${sel('date')}</label><label class="field"><span>Betrag</span>${sel('amount')}</label>
@@ -893,7 +893,18 @@ document.addEventListener('change', async e => {
     const file = inp.files[0];
     inp.value = '';
     try {
-      if (/\.pdf$/i.test(file.name)) throw new Error('PDF-Kontoauszüge kann die App nicht in Buchungen umwandeln. Bitte im Online-Banking „Umsätze exportieren“ als CSV wählen. Das PDF kannst du unter Steuer → Kontoauszüge ablegen.');
+      if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
+        toast('Lese PDF-Kontoauszug …');
+        const text = await pdfText(await file.arrayBuffer());
+        const rows = parsePastedText(text, new Date());
+        if (!rows.length) throw new Error('Im PDF wurden keine Buchungen erkannt. Ist es ein eingescanntes Bild? Dann bitte CSV-Export nutzen.');
+        importDraft = null;
+        buildDraft(null, file.name, rows);
+        importDraft.account = detectAccount({ pre: text.slice(0, 3000), cols: {}, data: [] }, file.name).replace(/ …\w+$/, '') || '';
+        importDraft.file = file; importDraft.pdf = true;
+        go('#/import');
+        return;
+      }
       const st = readStatement(decodeBankFile(await file.arrayBuffer()));
       buildDraft(st, file.name);
       importDraft.file = file;
@@ -978,7 +989,7 @@ document.addEventListener('click', async e => {
       if (taxRows.length) linkTax(taxRows.map(([r, m]) => [m, r.tax]));
       const last = rows.map(r => r.date).sort().pop();
       if (importDraft.file) {
-        try { await Store.addDoc(await importDraft.file.arrayBuffer(), importDraft.file.name, 'text/csv', { kind: 'kontoauszug', year: last.slice(0, 4) }); } catch { /* nicht kritisch */ }
+        try { await Store.addDoc(await importDraft.file.arrayBuffer(), importDraft.file.name, importDraft.pdf ? 'application/pdf' : 'text/csv', { kind: 'kontoauszug', year: last.slice(0, 4) }); } catch { /* nicht kritisch */ }
       }
       importDraft = null;
       toast(`${rows.length} Buchungen übernommen${taxRows.length ? `, ${taxRows.length} davon in Steuer` : ''}`);
