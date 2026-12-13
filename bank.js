@@ -226,7 +226,7 @@ const KEYWORDS = [
   ['Urlaub', /hotel|scandic|duty free|bytetravel|intair|newrest|booking\.com|airbnb|ryanair|lufthansa|tunisair|eurowings|condor/i, -1],
   ['Kleidung', /siemes|schuh|nkd|\bc&a\b|h&m|primark|deichmann|kik\b|tk ?maxx/i, -1],
   ['Drogerie', /douglas|\bdm\b|dm-drogerie|rossmann|m(ü|ue)ller drog/i, -1],
-  ['Handy & Internet', /1\+1|1&1|drillisch|winsim|telefonica|o2|vodafone|telekom/i, -1],
+  ['Handy & Internet', /1\+1|1&1|drillisch|winsim|telefonica|\bo2\b|vodafone|telekom/i, -1],
   ['Gebühren & Bank', /b(ü|ue)rgerb(ü|ue)ro|stadt bamberg|stadt regensburg|stadt n(ü|ue)rnberg|abschluss|kontof(ü|ue)hrung|c24 bank/i, -1],
   ['Wohnen', /mieterhilfe|miete\b|hausverwaltung/i, -1],
   ['Spenden', /zeffy|islamisches zentrum|spende/i, -1],
@@ -271,7 +271,7 @@ function suggestCategory(r, rules, contracts) {
   const hay = `${r.name} ${r.purpose} ${r.text || ''}`;
   const lower = nk(hay);
   const isIn = r.amountCents > 0;
-  if (r.own) return { category: isIn ? 'Umbuchung (Eingang)' : 'Umbuchung', why: 'eigenes Konto' };
+  if (r.own || /ines allaya/i.test(r.name || '')) return { category: isIn ? 'Umbuchung (Eingang)' : 'Umbuchung', why: 'eigenes Konto / Familie' };
   if (/^paypal\b|paypal europe|paypal \(europe\)/i.test(r.name || '') && !/ihr einkauf bei/i.test(r.purpose || '')) return { category: isIn ? 'Umbuchung (Eingang)' : 'Umbuchung', why: 'PayPal ↔ Bank' };
   const fits = cat => MONEY_IN.includes(cat) === isIn;
   // 1. eigene, gelernte Regeln (längste Übereinstimmung zuerst)
