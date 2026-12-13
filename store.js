@@ -12,6 +12,10 @@ const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s +=
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const rid = () => b64(crypto.getRandomValues(new Uint8Array(9))).replace(/\+/g, '-').replace(/\//g, '_');
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+async function hexId(s) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', enc8.encode(s)));
+  return [...h.slice(0, 16)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
 class NeedAuth extends Error { constructor() { super('Bitte erneut mit Google verbinden'); this.needAuth = true; } }
 
 /* ---------- IndexedDB (lokaler Zwischenspeicher, alles verschlüsselt außer dem Gerät-Schlüssel) ---------- */
@@ -66,18 +70,22 @@ async function unwrapKey(keyJson, password) {
 const importDek = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 
 /* ---------- Speicher: Google Drive ---------- */
+const CAL_SCOPE = 'https://www.googleapis.com/auth/calendar.app.created';
 const GoogleDrive = {
-  name: 'google', token: null, exp: 0, client: null, _res: null, _rej: null,
+  name: 'google', token: null, exp: 0, client: null, _res: null, _rej: null, calOk: false,
+  CAL: 'https://www.googleapis.com/calendar/v3',
   API: 'https://www.googleapis.com/drive/v3', UP: 'https://www.googleapis.com/upload/drive/v3',
   async init() {
     for (let i = 0; i < 100 && !window.google?.accounts?.oauth2; i++) await new Promise(r => setTimeout(r, 100));
     if (!window.google?.accounts?.oauth2) throw new Error('Google-Anmeldung konnte nicht geladen werden. Internetverbindung prüfen.');
     this.client = google.accounts.oauth2.initTokenClient({
       client_id: window.LO_CONFIG.googleClientId,
-      scope: 'https://www.googleapis.com/auth/drive.file',
+      scope: 'https://www.googleapis.com/auth/drive.file ' + CAL_SCOPE,
+      include_granted_scopes: true,
       callback: r => {
         if (r.error) return this._rej?.(new Error('Google: ' + r.error));
         this.token = r.access_token; this.exp = Date.now() + (Number(r.expires_in) - 60) * 1000;
+        try { this.calOk = google.accounts.oauth2.hasGrantedAllScopes(r, CAL_SCOPE); } catch { this.calOk = false; }
         localStorage.setItem('lo_gconsent', '1');
         this._res?.();
       },
@@ -131,6 +139,27 @@ const GoogleDrive = {
   async download(id) { return new Uint8Array(await (await this.req(`${this.API}/files/${id}?alt=media`)).arrayBuffer()); },
   async trash(id) { await this.req(`${this.API}/files/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }); },
   async copy(id, name, parent) { return (await this.req(`${this.API}/files/${id}/copy?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, parents: [parent] }) })).json(); },
+  /* Google Kalender: eigener Kalender „Mein Leben“ */
+  async calExists(id) {
+    try { await this.req(`${this.CAL}/calendars/${encodeURIComponent(id)}`); return true; }
+    catch (e) { if (e.status === 404 || e.status === 403) return false; throw e; }
+  },
+  async calCreate(name) {
+    const r = await this.req(`${this.CAL}/calendars`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ summary: name, timeZone: 'Europe/Berlin', description: 'Fristen aus der App „Mein Leben“' }) });
+    return (await r.json()).id;
+  },
+  async evPut(cal, id, body) {
+    const base = `${this.CAL}/calendars/${encodeURIComponent(cal)}/events`;
+    try { await this.req(`${base}/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+    catch (e) {
+      if (e.status !== 404) throw e;
+      await this.req(base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, id }) });
+    }
+  },
+  async evDel(cal, id) {
+    try { await this.req(`${this.CAL}/calendars/${encodeURIComponent(cal)}/events/${id}`, { method: 'DELETE' }); }
+    catch (e) { if (![404, 410].includes(e.status)) throw e; }
+  },
   async list(parent) {
     const q = `'${this.q(parent)}' in parents and trashed=false`;
     return (await (await this.req(`${this.API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&orderBy=name&pageSize=500`)).json()).files || [];
@@ -165,8 +194,8 @@ const DemoDrive = {
 };
 
 /* ---------- Store ---------- */
-const COLS = ['contracts', 'claims', 'deadlines', 'money', 'tax', 'docs', 'rules'];
-const emptyState = () => ({ v: 1, contracts: [], claims: [], deadlines: [], money: [], tax: [], docs: [], rules: [], deleted: {} });
+const COLS = ['contracts', 'claims', 'deadlines', 'money', 'tax', 'docs', 'rules', 'meta'];
+const emptyState = () => ({ v: 1, contracts: [], claims: [], deadlines: [], money: [], tax: [], docs: [], rules: [], meta: [], deleted: {} });
 const normState = st => { for (const c of COLS) if (!Array.isArray(st[c])) st[c] = []; st.deleted ||= {}; return st; };
 
 function merge(a, b) {
@@ -185,7 +214,7 @@ const Store = {
   B: null, dek: null, state: null, version: null, dirty: false, ids: {},
   pending: new Map(),   // docId -> verschlüsselte Bytes, noch nicht hochgeladen
   status: 'offline',    // offline | syncing | ok | auth | error
-  onChange: () => {}, onStatus: () => {},
+  onChange: () => {}, onStatus: () => {}, onSynced: () => {}, calStatus: '',
   demo: false, _timer: null, _syncing: null, _again: false,
 
   async init() {
@@ -306,7 +335,7 @@ const Store = {
     const encBytes = await aesEncrypt(this.dek, new Uint8Array(bytes));
     this.pending.set(id, encBytes);
     await idb.set('f:' + id, encBytes);
-    const doc = { id, title: name, mime, size: bytes.byteLength, added: todayStr(), contractId: link.contractId || '', claimId: link.claimId || '', taxId: link.taxId || '', driveId: '', u: Date.now() };
+    const doc = { id, title: name, mime, size: bytes.byteLength, added: todayStr(), contractId: link.contractId || '', claimId: link.claimId || '', taxId: link.taxId || '', kind: link.kind || '', year: link.year ? Number(link.year) : '', driveId: '', u: Date.now() };
     this.state.docs.push(doc);
     this.changed();
     return doc;
@@ -377,6 +406,7 @@ const Store = {
           await this.persistLocal();
         } while (this._again);
         this.setStatus('ok');
+        setTimeout(() => this.onSynced(), 0);
       } catch (e) {
         this.setStatus(e.needAuth ? 'auth' : 'error');
         if (e.status === 404) { this.ids.data = null; }
@@ -384,6 +414,36 @@ const Store = {
       } finally { this._syncing = null; }
     })();
     return this._syncing;
+  },
+  async syncCalendar(events) {
+    if (this.demo || !this.unlocked || !this.B.connected()) return;
+    if (!this.B.calOk) { this.calStatus = 'nicht freigegeben'; return; }
+    if (this._calBusy) return; this._calBusy = true;
+    try {
+      let calId = this.state.meta.find(m => m.id === 'calendar')?.value;
+      if (!calId || !(await this.B.calExists(calId))) {
+        calId = await this.B.calCreate('Mein Leben');
+        this.save('meta', { id: 'calendar', value: calId });
+      }
+      const prev = (await idb.get('calSynced')) || {};
+      const done = prev._cal === calId ? prev : { _cal: calId };
+      const want = {};
+      for (const e of events) {
+        const id = await hexId(e.uid);
+        const end = new Date(e.date + 'T12:00:00'); end.setDate(end.getDate() + 1);
+        const endStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, '0')}-${String(end.getDate()).padStart(2, '0')}`;
+        const body = { summary: e.title, description: (e.desc ? e.desc + '\n\n' : '') + 'Aus der App „Mein Leben“', start: { date: e.date }, end: { date: endStr },
+          status: 'confirmed', transparency: 'transparent',
+          reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: e.alarmDays > 0 ? Math.min(40320, e.alarmDays * 1440 - 540) : 900 }] } };
+        const h = JSON.stringify(body);
+        want[id] = h;
+        if (done[id] !== h) { await this.B.evPut(calId, id, body); done[id] = h; }
+      }
+      for (const id of Object.keys(done)) if (id !== '_cal' && !want[id]) { await this.B.evDel(calId, id); delete done[id]; }
+      await idb.set('calSynced', done);
+      this.calStatus = 'ok';
+    } catch (e) { this.calStatus = e.needAuth ? 'nicht verbunden' : 'Fehler: ' + e.message; }
+    finally { this._calBusy = false; }
   },
   async snapshot() {
     const day = todayStr();

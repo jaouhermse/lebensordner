@@ -6,6 +6,36 @@ let lastHash = null;
 
 /* ---------- Konstanten ---------- */
 const CONTRACT_CATS = { versicherung: 'Versicherung', vertrag: 'Vertrag / Abo', bank: 'Bank / Kredit', wohnen: 'Wohnen', sonstiges: 'Sonstiges' };
+// Vertragsart: [Bezeichnung, Gruppe, Steuer-Kategorie, Geld-Kategorie]
+const CONTRACT_TYPES = {
+  haftpflicht: ['Privathaftpflicht', 'versicherung', 'vorsorge', 'Versicherungen'],
+  kranken: ['Krankenversicherung', 'versicherung', 'vorsorge', 'Versicherungen'],
+  zahn: ['Zahn- / Krankenzusatz', 'versicherung', 'vorsorge', 'Versicherungen'],
+  pflege: ['Pflegeversicherung', 'versicherung', 'vorsorge', 'Versicherungen'],
+  hausrat: ['Hausrat', 'versicherung', null, 'Versicherungen'],
+  kfz: ['Kfz-Versicherung', 'versicherung', 'vorsorge', 'Auto & Mobilität'],
+  unfall: ['Unfallversicherung', 'versicherung', 'vorsorge', 'Versicherungen'],
+  bu: ['Berufsunfähigkeit', 'versicherung', 'vorsorge', 'Versicherungen'],
+  leben: ['Lebens- / Risikolebensversicherung', 'versicherung', 'vorsorge', 'Versicherungen'],
+  rente: ['Rente / Altersvorsorge', 'versicherung', 'vorsorge', 'Sparen'],
+  rechtsschutz: ['Rechtsschutz', 'versicherung', null, 'Versicherungen'],
+  reise: ['Reiseversicherung', 'versicherung', null, 'Versicherungen'],
+  vers_sonst: ['Sonstige Versicherung', 'versicherung', null, 'Versicherungen'],
+  handy: ['Handy', 'vertrag', null, 'Handy & Internet'],
+  internet: ['Internet / Festnetz', 'vertrag', null, 'Handy & Internet'],
+  strom: ['Strom', 'wohnen', null, 'Wohnen'],
+  gas: ['Gas / Heizung', 'wohnen', null, 'Wohnen'],
+  miete: ['Miete', 'wohnen', null, 'Wohnen'],
+  streaming: ['Streaming / Abo', 'vertrag', null, 'Freizeit'],
+  verein: ['Fitness / Verein', 'vertrag', null, 'Freizeit'],
+  kita: ['Kita / Schule', 'vertrag', 'kinderbetreuung', 'Kind'],
+  bank: ['Bank / Konto', 'bank', 'wk_sonst', 'Sonstiges'],
+  kredit: ['Kredit / Leasing', 'bank', null, 'Sonstiges'],
+  sonstiges: ['Sonstiger Vertrag', 'sonstiges', null, 'Sonstiges'],
+};
+const PERSONS = { ich: '👤 Ich (Jo)', frau: '👩 Ehefrau', yanis: '🧒 Yanis', familie: '👨‍👩‍👦 Familie' };
+const typeLabel = c => CONTRACT_TYPES[c.type]?.[0] || CONTRACT_CATS[c.category] || 'Vertrag';
+const typeOpts = v => `<optgroup label="Versicherungen">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] === 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup><optgroup label="Verträge">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] !== 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup>`;
 const INTERVALS = { monatlich: ['monatlich', 1], vierteljaehrlich: ['vierteljährlich', 3], halbjaehrlich: ['halbjährlich', 6], jaehrlich: ['jährlich', 12] };
 const CLAIM_STATUS = { offen: 'offen', bearbeitung: 'in Bearbeitung', abgelehnt: 'abgelehnt', erledigt: 'erledigt' };
 const MONEY_OUT = ['Wohnen', 'Lebensmittel', 'Auto & Mobilität', 'Versicherungen', 'Kind', 'Gesundheit', 'Handy & Internet', 'Kleidung', 'Freizeit', 'Urlaub', 'Sparen', 'Bargeld', 'Sonstiges'];
@@ -25,7 +55,7 @@ const TAX_CATS = {
   sonstiges: ['Sonstiges', '–'],
 };
 const TABS = [
-  ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'], ['fristen', '⏰', 'Fristen'],
+  ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'],
   ['geld', '💶', 'Geld'], ['steuer', '🧾', 'Steuer'], ['dokumente', '📁', 'Dokumente'],
 ];
 
@@ -112,9 +142,10 @@ function readForm(form, spec) {
 }
 const SPECS = {
   contracts: () => [
-    { k: 'name', label: 'Name', req: true, ph: 'z. B. Privathaftpflicht' },
+    { k: 'type', label: 'Art', t: 'select', o: v => typeOpts(v || 'haftpflicht') },
+    { k: 'person', label: 'Für wen?', t: 'select', o: v => opts(PERSONS, v || 'familie') },
+    { k: 'name', label: 'Bezeichnung', req: true, ph: 'z. B. Privathaftpflicht Familie' },
     { k: 'company', label: 'Anbieter', ph: 'z. B. MVK' },
-    { k: 'category', label: 'Art', t: 'select', o: v => opts(CONTRACT_CATS, v || 'versicherung') },
     { k: 'policyNumber', label: 'Vertrags- / Policennummer' },
     { k: 'premiumCents', label: 'Beitrag (€)', t: 'money' },
     { k: 'interval', label: 'Zahlweise', t: 'select', o: v => opts(INTERVALS, v || 'monatlich') },
@@ -171,7 +202,7 @@ function docRow(d, showLink) {
   let link = '';
   if (showLink) {
     const c = d.contractId && byId('contracts', d.contractId), cl = d.claimId && byId('claims', d.claimId), t = d.taxId && byId('tax', d.taxId);
-    link = c ? ` · ${esc(c.name)}` : cl ? ` · Schaden: ${esc(cl.title)}` : t ? ` · Steuer ${t.year}: ${esc(t.title)}` : '';
+    link = c ? ` · ${esc(c.name)}` : cl ? ` · Schaden: ${esc(cl.title)}` : t ? ` · Steuer ${t.year}: ${esc(t.title)}` : d.kind === 'kontoauszug' ? ` · Kontoauszug ${d.year}` : '';
   }
   return `<li class="doc"><a href="#" data-act="openDoc" data-id="${d.id}"><span>${docIcon(d.mime)}</span><span><b>${esc(d.title)}</b><small>${fd(d.added)} · ${size(d.size)}${link}${d.driveId ? '' : ' · ⏳ noch nicht hochgeladen'}</small></span></a>
     <button class="icon" data-act="delDoc" data-id="${d.id}" aria-label="Löschen">🗑️</button></li>`;
@@ -235,12 +266,12 @@ function vHome() {
     body: `<nav class="tiles">
       ${tile('#/vertraege', '🛡️', 'Verträge', `${S.contracts.length} · ${eur(fix)}/Mon.`)}
       ${tile('#/vertraege', '🚨', 'Schäden', open.length ? `${open.length} offen` : 'keine offenen')}
-      ${tile('#/fristen', '⏰', 'Fristen', `${S.deadlines.filter(d => !d.done).length} offen`)}
+      ${tile('#/frist-edit/neu', '📅', 'Termin', 'in Kalender')}
       ${tile('#/geld', '💶', 'Geld', `${inc - out >= 0 ? '+' : ''}${eur(inc - out)}`)}
       ${tile('#/steuer', '🧾', `Steuer ${y}`, `${tax.length} Einträge`)}
       ${tile('#/dokumente', '📁', 'Dokumente', `${S.docs.length} Dateien`)}
     </nav>
-    <section class="card"><h2>Bald fällig</h2>
+    <section class="card"><div class="split"><h2>Bald fällig</h2><a class="small muted" href="#/fristen">alle Termine ›</a></div>
       ${due.length ? `<ul class="list">${due.map(([d, txt, h]) => `<li><a href="${h}"><span class="date ${d < t ? 'late' : ''}">${fd(d)}</span><span><b>${esc(txt)}</b><small>${relDay(d)}</small></span></a></li>`).join('')}</ul>` : '<p class="muted">Nichts in den nächsten 30 Tagen. 👍</p>'}
     </section>
     <section class="card"><h2>Offene Schäden</h2>
@@ -255,7 +286,7 @@ function vHome() {
     <div class="row quick">
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Steuerbeleg</a>
       <a class="btn" href="#/geld-edit/neu">➕ Ausgabe</a>
-      <a class="btn" href="#/frist-edit/neu">⏰ Frist</a>
+      <a class="btn" href="#/frist-edit/neu">📅 Termin</a>
     </div>`,
   };
 }
@@ -273,15 +304,15 @@ function monthName(ym) {
 
 function vContracts() {
   const groups = {};
-  for (const c of S.contracts) (groups[c.category] ||= []).push(c);
+  for (const c of S.contracts) (groups[PERSONS[c.person] ? c.person : 'familie'] ||= []).push(c);
   const open = S.claims.filter(c => c.status !== 'erledigt');
   const done = S.claims.filter(c => c.status === 'erledigt');
   return {
     title: 'Verträge & Schäden', fab: '#/vertrag-edit/neu',
     body: `
     <section class="card"><div class="split"><span>Feste Kosten</span><b>${eur(S.contracts.reduce((s, c) => s + monthly(c), 0))} / Monat</b></div></section>
-    ${Object.keys(CONTRACT_CATS).filter(k => groups[k]).map(k => `<section class="card"><h2>${CONTRACT_CATS[k]}</h2><ul class="list">${groups[k].map(c => `
-      <li><a href="#/vertrag/${c.id}"><span><b>${esc(c.name)}</b><small>${esc(c.company)}${c.policyNumber ? ' · ' + esc(c.policyNumber) : ''}</small></span><span class="amt">${c.premiumCents ? eur(c.premiumCents) + '<small>' + INTERVALS[c.interval]?.[0] + '</small>' : ''}</span></a></li>`).join('')}</ul></section>`).join('')}
+    ${Object.keys(PERSONS).filter(k => groups[k]).map(k => `<section class="card"><div class="split"><h2>${PERSONS[k]}</h2><small>${eur(groups[k].reduce((s, c) => s + monthly(c), 0))} / Monat</small></div><ul class="list">${groups[k].sort((a, b) => typeLabel(a).localeCompare(typeLabel(b))).map(c => `
+      <li><a href="#/vertrag/${c.id}"><span><b>${esc(c.name)}</b><small>${esc(typeLabel(c))}${c.company ? ' · ' + esc(c.company) : ''}${c.policyNumber ? ' · ' + esc(c.policyNumber) : ''}</small></span><span class="amt">${c.premiumCents ? eur(c.premiumCents) + '<small>' + INTERVALS[c.interval]?.[0] + '</small>' : ''}</span></a></li>`).join('')}</ul></section>`).join('')}
     ${S.contracts.length ? '' : '<section class="card"><p class="muted">Noch keine Verträge. Tippe auf ＋, um deine erste Versicherung einzutragen.</p></section>'}
     <section class="card"><div class="split"><h2>Schäden</h2><a class="btn small" href="#/schaden-edit/neu">＋ Schaden</a></div>
       ${open.length ? `<ul class="list">${open.map(claimRow).join('')}</ul>` : '<p class="muted">Keine offenen Schäden.</p>'}
@@ -298,7 +329,7 @@ function vContract(id) {
   return {
     title: c.name, back: '#/vertraege', actions: `<a class="icon" href="#/vertrag-edit/${id}" aria-label="Bearbeiten">✏️</a>`,
     body: `<section class="card info">
-      ${row('Anbieter', esc(c.company))}${row('Art', esc(CONTRACT_CATS[c.category]))}${row('Nummer', esc(c.policyNumber))}
+      ${row('Art', esc(typeLabel(c)))}${row('Für', esc(PERSONS[c.person] || ''))}${row('Anbieter', esc(c.company))}${row('Nummer', esc(c.policyNumber))}
       ${row('Beitrag', c.premiumCents ? `${eur(c.premiumCents)} ${INTERVALS[c.interval]?.[0] || ''}` : '')}
       ${row('Pro Monat', c.premiumCents ? eur(monthly(c)) : '')}
       ${row('Ablauf / Verlängerung', c.renewalDate ? fd(c.renewalDate) : '')}
@@ -313,7 +344,7 @@ function vContract(id) {
   };
 }
 function vContractEdit(id) {
-  const c = id === 'neu' ? { category: 'versicherung', interval: 'monatlich' } : byId('contracts', id);
+  const c = id === 'neu' ? { type: 'haftpflicht', person: 'familie', interval: 'monatlich' } : byId('contracts', id);
   if (!c) return notFound();
   return { title: c.id ? 'Vertrag bearbeiten' : 'Neuer Vertrag', back: c.id ? `#/vertrag/${c.id}` : '#/vertraege', body: form('contracts', c, c.id ? `#/vertrag/${c.id}` : '#/vertraege') };
 }
@@ -345,7 +376,7 @@ function vDeadlines() {
 function vDeadlineEdit(id) {
   const d = id === 'neu' ? { due: addDays(today(), 7), remindDays: 7 } : byId('deadlines', id);
   if (!d) return notFound();
-  return { title: d.id ? 'Frist bearbeiten' : 'Neue Frist', back: '#/fristen', body: form('deadlines', d, '#/fristen') };
+  return { title: d.id ? 'Termin / Frist' : 'Neuer Termin', back: '#/home', body: `<p class="muted pad small">📅 Wird automatisch in deinen Google Kalender „Mein Leben“ eingetragen – mit Erinnerung.</p>` + form('deadlines', d, '#/home') };
 }
 
 function vMoney(_, q) {
@@ -494,8 +525,10 @@ function vTax(_, q) {
       ${Object.keys(sums).length ? Object.entries(sums).map(([f, s]) => `<div class="split"><span>${esc(f)}</span><b>${eur(s)}</b></div>`).join('') + `<div class="split total"><span>Gesamt</span><b>${eur(total)}</b></div>` : '<p class="muted">Noch keine Belege für dieses Jahr.</p>'}
       ${missing ? `<p class="warn">⚠️ ${missing} Eintrag/Einträge ohne Beleg-Datei.</p>` : ''}
     </section>
-    <div class="row quick"><a class="btn primary" href="#/steuer-edit/neu?j=${y}">📷 Beleg erfassen</a>
+    <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
+      <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
       ${items.length ? `<button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button>` : ''}</div>
+    <p class="muted pad small">Mehrere PDFs oder Fotos auf einmal: Die App liest Betrag, Datum und Art (z. B. Homeoffice, Arbeitsmittel, Kita, Spende) und sortiert sie ein.</p>
     ${(() => { const sg = taxSuggestions(y); return sg.length ? `<section class="card"><div class="split"><h2>Vorschläge aus Kontoauszügen (${sg.length})</h2><button class="btn small" data-act="taxAcceptAll" data-year="${y}">Alle übernehmen</button></div>
       <ul class="list">${sg.slice(0, 50).map(([m, t]) => `<li><span class="grow"><b>${esc(m.name || m.note || m.category)}</b><small>${fd(m.date)} · ${esc(TAX_CATS[t][0])}</small></span><span class="amt neg">${eur(m.amountCents)}</span>
         <button class="icon" data-act="taxAccept" data-id="${m.id}" data-cat="${t}" aria-label="Übernehmen">＋</button><button class="icon" data-act="taxSkip" data-id="${m.id}" aria-label="Ignorieren">✕</button></li>`).join('')}</ul></section>` : ''; })()}
@@ -503,8 +536,46 @@ function vTax(_, q) {
       const n = S.docs.filter(d => d.taxId === t.id).length;
       return `<li><a href="#/steuer-edit/${t.id}"><span><b>${esc(t.title)}</b><small>${esc(TAX_CATS[t.category]?.[0] || t.category)} · ${fd(t.date)} · ${n ? n + ' Datei' + (n > 1 ? 'en' : '') : '<span class="late">kein Beleg</span>'}</small></span><span class="amt">${t.amountCents ? eur(t.amountCents) : ''}</span></a></li>`;
     }).join('')}</ul>` : '<p class="muted">Fotografiere Rechnungen und Bescheinigungen direkt, wenn du sie bekommst – dann ist im nächsten Jahr alles fertig.</p>'}</section>
+    ${(() => { const ks = S.docs.filter(d => d.kind === 'kontoauszug' && Number(d.year) === y); return `<section class="card"><h2>Kontoauszüge ${y} (${ks.length})</h2>
+      ${ks.length ? `<ul class="list">${ks.map(d => docRow(d)).join('')}</ul>` : '<p class="muted small">Importierte CSV-Auszüge landen automatisch hier. PDF-Auszüge kannst du hier ablegen – sie kommen mit ins ZIP für ELSTER.</p>'}
+      <div class="row"><label class="btn small">📄 Kontoauszug (PDF) ablegen<input class="vh" type="file" accept="application/pdf,image/*,.csv" multiple data-upload="${esc(new URLSearchParams({ kind: 'kontoauszug', year: y }).toString())}"></label></div></section>`; })()}
     <details class="card"><summary>So kommt es zu ELSTER</summary><p class="muted">Das ZIP enthält eine Übersicht (HTML und CSV für Excel) mit Summen pro Formular und alle Belege. In Mein ELSTER trägst du die Summen in die genannten Anlagen ein und lädst Belege nur hoch, wenn das Finanzamt sie verlangt. Das ist keine Steuerberatung – prüf die Zuordnung bitte selbst.</p></details>`,
   };
+}
+let taxDraft = null;
+function vTaxImport() {
+  if (!taxDraft) return { title: 'Belege', back: '#/steuer', body: '<p class="muted pad">Bitte unter „Steuer“ Belege auswählen.</p>' };
+  const { rows, year } = taxDraft;
+  const n = rows.filter(r => r.include).length;
+  return {
+    title: 'Belege prüfen', back: `#/steuer?j=${year}`,
+    body: `<p class="muted pad small">${rows.length} Datei(en) gelesen. Bitte Betrag und Art kurz prüfen – <span class="warn">orange</span> = nicht sicher erkannt.</p>
+    ${rows.map((r, i) => `<section class="card treview ${r.include ? '' : 'off'}">
+      <div class="split"><label class="check" style="margin:0"><input type="checkbox" data-trow="${i}" data-tfield="include" ${r.include ? 'checked' : ''}> <b>${esc(r.name)}</b></label>${r.thumb ? `<img class="thumb" src="${r.thumb}" alt="">` : '<span>📄</span>'}</div>
+      <label class="field"><span>Bezeichnung</span><input data-trow="${i}" data-tfield="title" value="${esc(r.title)}"></label>
+      <div class="grid2"><label class="field"><span>Betrag (€)</span><input class="${r.amountCents ? '' : 'unsure'}" data-trow="${i}" data-tfield="amount" inputmode="decimal" value="${esc(euroInput(r.amountCents))}" placeholder="0,00"></label>
+      <label class="field"><span>Datum</span><input type="date" class="${r.date ? '' : 'unsure'}" data-trow="${i}" data-tfield="date" value="${esc(r.date || '')}"></label></div>
+      <label class="field"><span>Art</span><select class="${r.sure ? '' : 'unsure'}" data-trow="${i}" data-tfield="category">${opts(TAX_CATS, r.category)}</select></label>
+      ${r.hasText ? '' : '<small class="warn">Text konnte nicht gelesen werden – bitte Betrag eintragen.</small>'}
+    </section>`).join('')}
+    <div class="stickybar"><button class="btn primary" data-act="commitTaxImport" ${n ? '' : 'disabled'}>${n} Beleg(e) in Steuer ${year} speichern</button></div>`,
+  };
+}
+async function startTaxImport(files, year) {
+  const rows = [];
+  for (const [i, file] of files.entries()) {
+    toast(`Lese ${i + 1}/${files.length}: ${file.name || 'Foto'} …`);
+    const blob = await shrink(file);
+    const text = await readReceiptText(file, blob, m => { if (m.status === 'recognizing text') toast(`Texterkennung ${i + 1}/${files.length}: ${Math.round(m.progress * 100)} %`); });
+    const p = parseReceipt(text, file.name || '', S.contracts);
+    let name = file.name || `Beleg-${today()}.jpg`;
+    if (blob !== file) name = name.replace(/\.[^.]+$/, '') + '.jpg';
+    rows.push({ blob, name, mime: blob.type || file.type || 'application/octet-stream', thumb: blob.type?.startsWith('image/') ? URL.createObjectURL(blob) : '',
+      title: p.title, amountCents: p.amountCents, date: p.date || '', category: p.category, sure: p.category !== 'sonstiges', hasText: p.hasText, include: true });
+  }
+  taxDraft = { year, rows };
+  document.querySelectorAll('.toast').forEach(x => x.remove());
+  go('#/steuer-import');
 }
 function vTaxEdit(id, q) {
   const y = Number(q.get('j')) || new Date().getFullYear();
@@ -536,9 +607,10 @@ function vSettings() {
     body: `<section class="card"><h2>Speicher</h2>
       ${Store.demo ? '<p class="warn">Demo-Modus: Daten liegen nur in diesem Browser. Für Google Drive die Client-ID in config.js eintragen (siehe Anleitung).</p>' : `<p>${st}</p><p class="muted small">Deine Daten liegen in Google Drive im Ordner „Mein Leben“ – verschlüsselt. Google kann sie nicht lesen. Tägliche Sicherungen: Unterordner „Sicherungen“ (30 Tage).</p>`}
       <div class="row"><button class="btn" data-act="gconnect">🔄 Jetzt synchronisieren</button></div></section>
-    <section class="card"><h2>Erinnerungen im Kalender</h2>
-      <p class="muted">Exportiert alle offenen Fristen, Kündigungsfristen und Schaden-Nachfragen als Kalenderdatei (mit Erinnerung). Auf dem iPhone öffnen → „Alle hinzufügen“. Bei neuen Fristen einfach erneut exportieren.</p>
-      <button class="btn primary" data-act="exportIcs">📅 Kalenderdatei exportieren</button></section>
+    <section class="card"><h2>Google Kalender</h2>
+      <p class="muted">Termine, Fristen, Kündigungsfristen und Schaden-Nachfragen stehen automatisch im Kalender <b>„Mein Leben“</b> in deinem Google Kalender – mit Erinnerung. Auf dem iPhone: Einstellungen → Kalender → Accounts → Google hinzufügen, dann erscheint er auch dort.</p>
+      <p class="small">${Store.demo ? 'Im Demo-Modus nicht verfügbar.' : Store.calStatus === 'ok' ? '✅ Kalender ist abgeglichen' : Store.calStatus ? '⚠️ ' + esc(Store.calStatus) : 'Wird beim nächsten Abgleich eingerichtet.'}</p>
+      <div class="row"><button class="btn primary" data-act="calSync">📅 Jetzt abgleichen</button><button class="btn small" data-act="exportIcs">Kalenderdatei (.ics)</button></div></section>
     <form class="card form" data-pw><h2>Passwort ändern</h2>
       <input type="text" name="username" value="lebensordner" autocomplete="username" class="vh" tabindex="-1" aria-hidden="true">
       <label class="field"><span>Aktuelles Passwort</span><input type="password" name="old" autocomplete="current-password" required></label>
@@ -554,9 +626,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, dokumente: vDocs, einstellungen: vSettings,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings,
 };
-const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'fristen', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', einstellungen: 'home' };
+const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -660,9 +732,19 @@ async function exportTax(year) {
 <h1>Steuererklärung ${year} – Belegübersicht</h1><p>Erstellt am ${fd(today())} mit Mein Leben. Keine Steuerberatung – Beträge und Zuordnung bitte in ELSTER prüfen.</p>
 <h2>Summen nach Formular</h2><table>${Object.entries(sums).map(([f, s]) => `<tr><td>${esc(f)}</td><td class="r">${eur(s)}</td></tr>`).join('')}<tr><th>Gesamt</th><th class="r">${eur(total)}</th></tr></table>
 <h2>Einzelne Belege</h2><table><tr><th>Nr</th><th>Kategorie</th><th>Datum</th><th>Bezeichnung</th><th>Betrag</th><th>Datei</th></tr>${rows.join('')}</table></html>`;
+  for (const d of S.docs.filter(x => x.kind === 'kontoauszug' && Number(x.year) === year)) {
+    try { files.push({ name: 'Kontoauszuege/' + safeName(d.title), data: await Store.docBytes(d) }); } catch { missing++; }
+  }
   files.unshift({ name: `Uebersicht-${year}.html`, data: enc8.encode(html) }, { name: `Uebersicht-${year}.csv`, data: enc8.encode(csv.join('\r\n')) });
   if (missing) toast(`${missing} Datei(en) konnten nicht geladen werden (mit Google verbinden?)`, true);
   showFile(makeZip(files), `Steuer-${year}-Belege.zip`, false);
+}
+function calendarEvents() {
+  const ev = [];
+  for (const d of S.deadlines) if (!d.done && d.due) ev.push({ uid: `frist-${d.id}`, date: d.due, title: d.title, desc: d.notes, alarmDays: d.remindDays || 0 });
+  for (const c of S.contracts) { const n = nextNotice(c); if (n) ev.push({ uid: `kuendigung-${c.id}`, date: n, title: `Kündigungsfrist: ${c.name}`, desc: `${typeLabel(c)} · ${c.company} ${c.policyNumber}`.trim(), alarmDays: 14 }); }
+  for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp) ev.push({ uid: `schaden-${c.id}`, date: c.followUp, title: `Schaden nachfragen: ${c.title}`, desc: c.claimNumber ? `Schadennummer ${c.claimNumber}` : '', alarmDays: 0 });
+  return ev;
 }
 function exportIcs() {
   const ev = [];
@@ -730,6 +812,7 @@ document.addEventListener('submit', async e => {
     }
     if (col === 'tax' && !item.year) item.year = new Date().getFullYear();
     if (col === 'deadlines' && item.remindDays === null) item.remindDays = 0;
+    if (col === 'contracts') item.category = CONTRACT_TYPES[item.type]?.[1] || 'sonstiges';
     const old = id ? byId(col, id) : null;
     const saved = Store.save(col, id ? { ...old, ...item, id } : item);
     if (col === 'money' && old?.name && old.category !== item.category) {
@@ -763,13 +846,27 @@ document.addEventListener('change', async e => {
     catch (err) { toast(err.message, true); }
     inp.value = '';
   }
+  if (inp.dataset.taximport !== undefined && inp.files?.length) {
+    const files = [...inp.files]; inp.value = '';
+    try { await startTaxImport(files, Number(inp.dataset.taximport)); } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (inp.dataset.trow !== undefined && taxDraft) {
+    const r = taxDraft.rows[Number(inp.dataset.trow)], f = inp.dataset.tfield;
+    if (f === 'include') { r.include = inp.checked; const keep = window.scrollY; route(); window.scrollTo(0, keep); }
+    else if (f === 'amount') { const c = parseEuro(inp.value); if (Number.isNaN(c)) toast('Ungültiger Betrag', true); else r.amountCents = c; }
+    else if (f === 'category') { r.category = inp.value; r.sure = true; }
+    else r[f] = inp.value;
+    return;
+  }
   if (inp.dataset.bankimport !== undefined && inp.files?.length) {
     const file = inp.files[0];
     inp.value = '';
     try {
-      if (/\.pdf$/i.test(file.name)) throw new Error('PDF-Kontoauszüge kann die App nicht lesen. Bitte im Online-Banking „Umsätze exportieren“ als CSV wählen.');
+      if (/\.pdf$/i.test(file.name)) throw new Error('PDF-Kontoauszüge kann die App nicht in Buchungen umwandeln. Bitte im Online-Banking „Umsätze exportieren“ als CSV wählen. Das PDF kannst du unter Steuer → Kontoauszüge ablegen.');
       const st = readStatement(decodeBankFile(await file.arrayBuffer()));
       buildDraft(st, file.name);
+      importDraft.file = file;
       if (!importDraft.rows.length) throw new Error('Keine Buchungen gefunden. Bitte unter „Spalten anpassen“ prüfen.');
       go('#/import');
     } catch (err) { toast(err.message, true); }
@@ -835,6 +932,12 @@ document.addEventListener('click', async e => {
     } else if (a === 'closeOverlay') { closeOverlay(); }
     else if (a === 'exportTax') { toast('Erstelle ZIP …'); await exportTax(Number(b.dataset.year)); }
     else if (a === 'exportIcs') { exportIcs(); }
+    else if (a === 'calSync') {
+      if (!Store.B.connected()) await Store.connect();
+      if (!Store.B.calOk && !Store.demo) { toast('Bitte bei Google den Kalender-Zugriff erlauben', true); localStorage.removeItem('lo_gconsent'); await Store.connect(); }
+      toast('Gleiche Kalender ab …'); await Store.syncCalendar(calendarEvents());
+      toast(Store.calStatus === 'ok' ? 'Kalender abgeglichen ✅' : 'Kalender: ' + Store.calStatus, Store.calStatus !== 'ok'); route();
+    }
     else if (a === 'commitImport' && importDraft) {
       const rows = importDraft.rows.filter(r => r.include);
       const saved = Store.saveMany('money', rows.map(r => ({ date: r.date, amountCents: r.amountCents, category: r.category, note: (r.name || r.purpose || '').slice(0, 80), name: r.name, purpose: r.purpose, imp: r.imp, src: r.src || 'bank' })));
@@ -842,9 +945,25 @@ document.addEventListener('click', async e => {
       const taxRows = rows.map((r, i) => [r, saved[i]]).filter(([r]) => r.taxOn && r.amountCents < 0);
       if (taxRows.length) linkTax(taxRows.map(([r, m]) => [m, r.tax]));
       const last = rows.map(r => r.date).sort().pop();
+      if (importDraft.file) {
+        try { await Store.addDoc(await importDraft.file.arrayBuffer(), importDraft.file.name, 'text/csv', { kind: 'kontoauszug', year: last.slice(0, 4) }); } catch { /* nicht kritisch */ }
+      }
       importDraft = null;
       toast(`${rows.length} Buchungen übernommen${taxRows.length ? `, ${taxRows.length} davon in Steuer` : ''}`);
       S = Store.state; go(`#/geld?m=${last.slice(0, 7)}`);
+    }
+    else if (a === 'commitTaxImport' && taxDraft) {
+      const rows = taxDraft.rows.filter(r => r.include);
+      b.disabled = true;
+      for (const [i, r] of rows.entries()) {
+        toast(`Speichere ${i + 1}/${rows.length} …`);
+        const year = r.date ? Number(r.date.slice(0, 4)) : taxDraft.year;
+        const t = Store.save('tax', { year, category: r.category, title: r.title || r.name, amountCents: r.amountCents || 0, date: r.date || '', notes: '' });
+        await Store.addDoc(await r.blob.arrayBuffer(), r.name, r.mime, { taxId: t.id });
+        if (r.thumb) URL.revokeObjectURL(r.thumb);
+      }
+      const y = taxDraft.year; taxDraft = null;
+      toast(`${rows.length} Beleg(e) gespeichert ✅`); S = Store.state; go(`#/steuer?j=${y}`);
     }
     else if (a === 'impflip' && importDraft) {
       const r = importDraft.rows[Number(b.dataset.i)];
@@ -888,6 +1007,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 Store.onChange = () => { if (S) { S = Store.state; if (!document.querySelector('form:focus-within') && !document.querySelector('.overlay')) route(); } };
+Store.onSynced = () => { if (Store.unlocked) Store.syncCalendar(calendarEvents()).catch(() => {}); };
 Store.onStatus = () => { const el = document.querySelector('header .sync'); if (el) el.outerHTML = syncBadge(); };
 
 (async function init() {

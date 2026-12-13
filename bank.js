@@ -236,7 +236,8 @@ function suggestCategory(r, rules, contracts) {
   if (!isIn) for (const c of contracts) {
     const key = nk(c.company) || nk(c.name);
     if (key.length >= 3 && lower.includes(key)) {
-      const cat = c.category === 'versicherung' ? 'Versicherungen' : c.category === 'wohnen' ? 'Wohnen' : null;
+      const t = typeof CONTRACT_TYPES !== 'undefined' ? CONTRACT_TYPES[c.type] : null;
+      const cat = t?.[3] || (c.category === 'versicherung' ? 'Versicherungen' : c.category === 'wohnen' ? 'Wohnen' : null);
       if (cat) return { category: cat, why: 'Vertrag' };
     }
   }
@@ -265,7 +266,87 @@ function suggestTax(r, contracts) {
   const lower = nk(hay);
   for (const c of contracts || []) {
     const k = nk(c.company) || nk(c.name);
-    if (c.category === 'versicherung' && k.length >= 3 && lower.includes(k)) return 'vorsorge';
+    if (k.length < 3 || !lower.includes(k)) continue;
+    const t = typeof CONTRACT_TYPES !== 'undefined' ? CONTRACT_TYPES[c.type] : null;
+    if (t) { if (t[2]) return t[2]; continue; }
+    if (c.category === 'versicherung') return 'vorsorge';
   }
   return null;
+}
+
+
+/* ---------- Steuerbelege lesen (PDF-Text bzw. Texterkennung bei Fotos) ---------- */
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+let _pdfjs = null, _ocr = null;
+async function pdfText(buf) {
+  if (!_pdfjs) {
+    _pdfjs = await import(PDFJS + 'pdf.min.mjs');
+    _pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+  }
+  const doc = await _pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+  let out = '';
+  for (let i = 1; i <= Math.min(doc.numPages, 4); i++) {
+    const c = await (await doc.getPage(i)).getTextContent();
+    const rows = {};
+    for (const it of c.items) { if (!it.str) continue; const y = Math.round(it.transform[5] / 3); (rows[y] ||= []).push(it); }
+    out += Object.keys(rows).sort((a, b) => b - a).map(y => rows[y].sort((a, b) => a.transform[4] - b.transform[4]).map(x => x.str).join(' ')).join('\n') + '\n';
+  }
+  return out;
+}
+async function ocrText(blob, onProgress) {
+  if (!_ocr) {
+    const T = await import('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js');
+    _ocr = await (T.default || T).createWorker('deu', 1, { logger: m => onProgress?.(m) });
+  }
+  const r = await _ocr.recognize(blob);
+  return r.data.text || '';
+}
+async function readReceiptText(file, blob, onProgress) {
+  try {
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) return await pdfText(await file.arrayBuffer());
+    if ((file.type || '').startsWith('image/')) return await ocrText(blob || file, onProgress);
+  } catch (e) { console.warn('Lesen fehlgeschlagen', e); }
+  return '';
+}
+const TAX_TEXT = [
+  ['nachweis', /lohnsteuerbescheinigung|elektronischen lohnsteuer|bescheinigung über|steuerbescheinigung|elster/i],
+  ['spenden', /zuwendungsbest|spendenbescheinigung|spendenquittung|spende\b|mitgliedsbeitrag/i],
+  ['kinderbetreuung', /kita|kindertages|kindergarten|kinderbetreuung|krippe|\bhort\b|tagesmutter|betreuungsbeitrag|betreuungsgeb/i],
+  ['haushalt', /handwerker|nebenkostenabrechnung|betriebskostenabrechnung|haushaltsnah|§\s?35a|schornsteinfeger|kaminkehrer|hausmeister|treppenhausreinigung|gartenpflege/i],
+  ['krankheit', /apotheke|zahnarzt|arztrechnung|privatrechnung|\brezept\b|eigenanteil|zuzahlung|brillengl|optik|physiotherap|heilpraktik|klinik|krankenhaus/i],
+  ['vorsorge', /beitragsbescheinigung|krankenversicherung|pflegeversicherung|haftpflicht|unfallversicherung|berufsunf|lebensversicherung|rentenversicherung|riester|rürup|ruerup|versicherungsschein|beitragsrechnung/i],
+  ['wk_homeoffice', /home.?office|homeoffice|arbeitszimmer|tagespauschale/i],
+  ['wk_fortbildung', /seminar|schulung|weiterbildung|fortbildung|lehrgang|zertifizierung|prüfungsgeb|pruefungsgeb|teilnahmegeb|udemy|kursgeb/i],
+  ['wk_fahrt', /fahrkarte|bahncard|deutschlandticket|db fernverkehr|deutsche bahn|reisekosten|hotelrechnung|übernachtung/i],
+  ['wk_arbeitsmittel', /laptop|notebook|computer|monitor|bildschirm|tastatur|\bmaus\b|drucker|schreibtisch|bürostuhl|buerostuhl|headset|webcam|docking|software|lizenz|fachbuch|fachliteratur|smartphone|tablet/i],
+  ['wk_sonst', /gewerkschaft|kontoführung|kontofuehrung|bewerbung|arbeitskleidung|berufskleidung|steuerberat|lohnsteuerhilfe/i],
+];
+function taxCategoryFromText(text, contracts) {
+  for (const [k, re] of TAX_TEXT) if (re.test(text)) return k;
+  return suggestTax({ name: text.slice(0, 400), purpose: '', text: '', amountCents: -1 }, contracts) || 'sonstiges';
+}
+function parseReceipt(text, fileName, contracts) {
+  const all = `${text}\n${fileName}`;
+  const lines = text.split(/\n/).map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  let best = null;
+  const re = /(\d{1,3}(?:[.\s]\d{3})*|\d+),(\d{2})(?!\d)/g;
+  for (const l of lines) {
+    const strong = /(gesamtbetrag|rechnungsbetrag|endbetrag|zu zahlen|zahlbetrag|gesamtsumme|summe brutto|brutto gesamt|total)/i.test(l);
+    const weak = /(gesamt|summe|betrag|brutto|eur|€)/i.test(l);
+    if (/mwst|ust\.|umsatzsteuer|netto|rabatt|saldo/i.test(l) && !strong) continue;
+    for (const m of l.matchAll(re)) {
+      const c = Number(m[1].replace(/[.\s]/g, '')) * 100 + Number(m[2]);
+      if (c <= 0 || c > 5e7) continue;
+      const score = (strong ? 2e9 : weak ? 1e9 : 0) + c;
+      if (!best || score > best.score) best = { c, score };
+    }
+  }
+  let date = null;
+  const dl = lines.find(l => /(rechnungsdatum|belegdatum|datum|date)/i.test(l) && /\d{1,2}\.\d{1,2}\.\d{2,4}/.test(l)) || lines.find(l => /\d{1,2}\.\d{1,2}\.\d{4}/.test(l));
+  if (dl) date = parseDate((dl.match(/\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})/) || [])[0]);
+  const base = fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  const vendor = lines.slice(0, 8).find(l => /[a-zäöü]{3}/i.test(l) && l.length <= 60 && !/rechnung|invoice|seite|page|datum|kunden|nr\.|beleg|quittung|www\.|@/i.test(l));
+  const category = taxCategoryFromText(all, contracts);
+  const title = (vendor && !/^(img|image|scan|foto|photo|dok|pxl)/i.test(vendor) ? vendor : base) || 'Beleg';
+  return { amountCents: best?.c || 0, date, title: title.slice(0, 80), category, hasText: text.trim().length > 20 };
 }
