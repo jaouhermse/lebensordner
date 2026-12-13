@@ -23,14 +23,14 @@ const CONTRACT_TYPES = {
   vers_sonst: ['Sonstige Versicherung', 'versicherung', null, 'Versicherungen'],
   handy: ['Handy', 'vertrag', null, 'Handy & Internet'],
   internet: ['Internet / Festnetz', 'vertrag', null, 'Handy & Internet'],
-  strom: ['Strom', 'wohnen', null, 'Wohnen'],
-  gas: ['Gas / Heizung', 'wohnen', null, 'Wohnen'],
+  strom: ['Strom', 'wohnen', null, 'Strom & Gas'],
+  gas: ['Gas / Heizung', 'wohnen', null, 'Strom & Gas'],
   miete: ['Miete', 'wohnen', null, 'Wohnen'],
-  streaming: ['Streaming / Abo', 'vertrag', null, 'Freizeit'],
+  streaming: ['Streaming / Abo', 'vertrag', null, 'Streaming & Abos'],
   verein: ['Fitness / Verein', 'vertrag', null, 'Freizeit'],
-  kita: ['Kita / Schule', 'vertrag', 'kinderbetreuung', 'Kind'],
-  bank: ['Bank / Konto', 'bank', 'wk_sonst', 'Sonstiges'],
-  kredit: ['Kredit / Leasing', 'bank', null, 'Sonstiges'],
+  kita: ['Kita / Schule', 'vertrag', 'kinderbetreuung', 'Kita & Schule'],
+  bank: ['Bank / Konto', 'bank', 'wk_sonst', 'Gebühren & Bank'],
+  kredit: ['Kredit / Leasing', 'bank', null, 'Kredit & Raten'],
   sonstiges: ['Sonstiger Vertrag', 'sonstiges', null, 'Sonstiges'],
 };
 const PERSONS = { ich: '👤 Ich (Jo)', frau: '👩 Ehefrau', yanis: '🧒 Yanis', familie: '👨‍👩‍👦 Familie' };
@@ -38,8 +38,8 @@ const typeLabel = c => CONTRACT_TYPES[c.type]?.[0] || CONTRACT_CATS[c.category] 
 const typeOpts = v => `<optgroup label="Versicherungen">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] === 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup><optgroup label="Verträge">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] !== 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup>`;
 const INTERVALS = { monatlich: ['monatlich', 1], vierteljaehrlich: ['vierteljährlich', 3], halbjaehrlich: ['halbjährlich', 6], jaehrlich: ['jährlich', 12] };
 const CLAIM_STATUS = { offen: 'offen', bearbeitung: 'in Bearbeitung', abgelehnt: 'abgelehnt', erledigt: 'erledigt' };
-const MONEY_OUT = ['Wohnen', 'Lebensmittel', 'Auto & Mobilität', 'Versicherungen', 'Kind', 'Gesundheit', 'Handy & Internet', 'Kleidung', 'Freizeit', 'Urlaub', 'Sparen', 'Bargeld', 'Sonstiges'];
-const MONEY_IN = ['Gehalt', 'Kindergeld', 'Erstattung', 'Sonstige Einnahme'];
+const MONEY_OUT = ['Wohnen', 'Strom & Gas', 'Lebensmittel', 'Drogerie', 'Restaurant & Lieferdienst', 'Auto & Mobilität', 'Bus & Bahn', 'Versicherungen', 'Kind', 'Kita & Schule', 'Gesundheit', 'Handy & Internet', 'Streaming & Abos', 'Kleidung', 'Elektronik', 'Haushalt & Möbel', 'Freizeit', 'Urlaub', 'Geschenke', 'Spenden', 'Bildung', 'Gebühren & Bank', 'Kredit & Raten', 'Steuern', 'Sparen', 'Bargeld', 'Umbuchung', 'Sonstiges'];
+const MONEY_IN = ['Gehalt', 'Kindergeld', 'Elterngeld', 'Erstattung', 'Steuererstattung', 'Zinsen & Dividenden', 'Verkauf', 'Geschenk erhalten', 'Umbuchung (Eingang)', 'Sonstige Einnahme'];
 const TAX_CATS = {
   wk_arbeitsmittel: ['Arbeitsmittel (Laptop, Fachliteratur …)', 'Anlage N – Werbungskosten'],
   wk_fahrt: ['Fahrtkosten / Dienstreisen', 'Anlage N – Werbungskosten'],
