@@ -216,8 +216,8 @@ const DemoDrive = {
 };
 
 /* ---------- Store ---------- */
-const COLS = ['contracts', 'claims', 'deadlines', 'money', 'tax', 'docs', 'rules', 'meta'];
-const emptyState = () => ({ v: 1, contracts: [], claims: [], deadlines: [], money: [], tax: [], docs: [], rules: [], meta: [], deleted: {} });
+const COLS = ['contracts', 'claims', 'deadlines', 'money', 'tax', 'docs', 'rules', 'meta', 'sales'];
+const emptyState = () => ({ v: 1, contracts: [], claims: [], deadlines: [], money: [], tax: [], docs: [], rules: [], meta: [], sales: [], deleted: {} });
 const normState = st => { for (const c of COLS) if (!Array.isArray(st[c])) st[c] = []; st.deleted ||= {}; return st; };
 
 function merge(a, b) {
@@ -365,7 +365,7 @@ const Store = {
     const encBytes = await aesEncrypt(this.dek, new Uint8Array(bytes));
     this.pending.set(id, encBytes);
     await idb.set('f:' + id, encBytes);
-    const doc = { id, title: name, mime, size: bytes.byteLength, added: todayStr(), contractId: link.contractId || '', claimId: link.claimId || '', taxId: link.taxId || '', kind: link.kind || '', year: link.year ? Number(link.year) : '', driveId: '', u: Date.now() };
+    const doc = { id, title: name, mime, size: bytes.byteLength, added: todayStr(), contractId: link.contractId || '', claimId: link.claimId || '', taxId: link.taxId || '', kind: link.kind || '', saleId: link.saleId || '', year: link.year ? Number(link.year) : '', driveId: '', u: Date.now() };
     this.state.docs.push(doc);
     this.changed();
     return doc;

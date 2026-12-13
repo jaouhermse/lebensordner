@@ -56,7 +56,7 @@ const TAX_CATS = {
 };
 const TABS = [
   ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'],
-  ['geld', '💶', 'Geld'], ['sparen', '🐷', 'Sparen'], ['steuer', '🧾', 'Steuer'],
+  ['geld', '💶', 'Geld'], ['sparen', '🐷', 'Sparen'], ['verkauf', '🏷️', 'Verkauf'], ['steuer', '🧾', 'Steuer'],
 ];
 
 /* ---------- Hilfen ---------- */
@@ -177,6 +177,22 @@ const SPECS = {
     { k: 'date', label: 'Datum', t: 'date' },
     { k: 'acct', label: 'Konto', t: 'select', o: v => { const a = accounts(); if (v && !a.includes(v)) a.push(v); return a.map(x => `<option ${x === (v || 'Bargeld') ? 'selected' : ''}>${esc(x)}</option>`).join(''); } },
     { k: 'note', label: 'Notiz' },
+  ],
+  sales: () => [
+    { k: 'title', label: 'Was verkaufst du?', req: true, ph: 'z. B. Lenovo ThinkPad T14 Gen 2, 16 GB, 512 GB SSD' },
+    { k: 'kind', label: 'Art', t: 'select', o: v => opts(SALE_KINDS, v || 'laptop') },
+    { k: 'condition', label: 'Zustand', t: 'select', o: v => opts(SALE_COND, v || 'gut') },
+    { k: 'priceCents', label: 'Preis (€)', t: 'money' },
+    { k: 'minCents', label: 'Mindestpreis / VB ab (€)', t: 'money' },
+    { k: 'status', label: 'Status', t: 'select', o: v => opts(SALE_STATUS, v || 'entwurf') },
+    { k: 'pVinted', label: 'Vinted', t: 'check' },
+    { k: 'pEbay', label: 'eBay', t: 'check' },
+    { k: 'pKa', label: 'Kleinanzeigen', t: 'check' },
+    { k: 'specs', label: 'Technische Daten', t: 'area' },
+    { k: 'desc', label: 'Beschreibung / Zubehör / Mängel', t: 'area' },
+    { k: 'soldCents', label: 'Verkauft für (€)', t: 'money' },
+    { k: 'soldDate', label: 'Verkauft am', t: 'date' },
+    { k: 'buyer', label: 'Käufer / Plattform' },
   ],
   tax: () => [
     { k: 'title', label: 'Bezeichnung', req: true, ph: 'z. B. Laptop für die Arbeit' },
@@ -707,9 +723,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit,
 };
-const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld' };
+const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -728,6 +744,7 @@ function route() {
     ${v.fab ? `<a class="fab" href="${v.fab}" aria-label="Neu">＋</a>` : ''}
     <nav class="tabs">${TABS.map(([k, i, l]) => `<a href="#/${k}" class="${k === tab ? 'on' : ''}"><span>${i}</span><small>${l}</small></a>`).join('')}</nav>`;
   if (location.hash !== lastHash) { window.scrollTo(0, 0); lastHash = location.hash; }
+  if (v.after) setTimeout(v.after, 0);
 }
 
 /* ---------- Anmeldung / Einrichtung ---------- */
@@ -848,6 +865,7 @@ async function afterConnect() {
 }
 document.addEventListener('submit', async e => {
   const f = e.target;
+  if (f.dataset.form === 'sales' && f.dataset.id === '') { /* neu: nach dem Speichern direkt zu Fotos */ setTimeout(() => { const n = S.sales[S.sales.length - 1]; if (n) go('#/verkauf-edit/' + n.id); }, 50); }
   if (f.dataset.goal !== undefined) {
     e.preventDefault();
     const d = new FormData(f), goals = [...metaGet('goals', [])];
@@ -1133,6 +1151,10 @@ document.addEventListener('click', async e => {
       toast(`${n} Belege im Drive-Ordner „Steuer ${b.dataset.year}“ ✅`);
     }
     else if (a === 'impbank' && importDraft) { importDraft.account = b.dataset.v; const keep = window.scrollY; route(); window.scrollTo(0, keep); }
+    else if (a === 'saleText') {
+      const x = byId('sales', b.dataset.id), txt = saleText(x);
+      try { await navigator.clipboard.writeText(txt); toast('Anzeigentext kopiert 📋'); } catch { prompt('Text kopieren:', txt); }
+    }
     else if (a === 'dueDone') {
       const { col, id, date } = b.dataset, x = byId(col, id); if (!x) return;
       b.textContent = '☑';
@@ -1386,4 +1408,51 @@ function vSparen(_, q) {
     ${formHtml}
     <details class="card"><summary>💡 Tipps</summary><ul class="small"><li>Notgroschen zuerst: ca. 3 Netto-Monatsgehälter.</li><li>Sparrate als Dauerauftrag direkt nach dem Gehalt (z. B. in einen C24-Pocket).</li><li>Unter <a href="#/abos">Abos</a> und <a href="#/budget">Budget</a> findest du, wo Geld frei wird.</li></ul></details>`,
   };
+}
+
+/* ---------- Verkaufen (Vinted, eBay, Kleinanzeigen) ---------- */
+const SALE_KINDS = { laptop: '💻 Laptop', pc: '🖥️ PC', monitor: '🖵 Monitor', handy: '📱 Handy / Tablet', netzwerk: '📡 Netzwerk / Router', drucker: '🖨️ Drucker', zubehoer: '🔌 Zubehör / Kabel', komponente: '🧩 Komponente (RAM, SSD …)', konsole: '🎮 Konsole', sonstiges: '📦 Sonstiges' };
+const SALE_COND = { neu: 'Neu / OVP', wieneu: 'Wie neu', sehrgut: 'Sehr gut', gut: 'Gut', ok: 'In Ordnung', defekt: 'Defekt / Bastler' };
+const SALE_STATUS = { entwurf: '📝 Entwurf', online: '🟢 Online', reserviert: '🟡 Reserviert', verkauft: '✅ Verkauft' };
+const saleQ = x => encodeURIComponent((x.title || '').split(',')[0].trim());
+function saleText(x) {
+  return `${x.title}\n\nZustand: ${SALE_COND[x.condition] || ''}\n${x.specs ? '\n' + x.specs + '\n' : ''}${x.desc ? '\n' + x.desc + '\n' : ''}\nPreis: ${x.priceCents ? eur(x.priceCents) : 'VB'}${x.minCents ? ' VB' : ''}\nVersand möglich, Abholung in Regensburg. Privatverkauf – keine Garantie, Rücknahme oder Gewährleistung.`;
+}
+function vSales(_, q) {
+  const f = q.get('f') || 'aktiv';
+  const all = [...S.sales].sort((a, b) => (b.u || 0) - (a.u || 0));
+  const list = all.filter(x => f === 'alle' || (f === 'verkauft' ? x.status === 'verkauft' : x.status !== 'verkauft'));
+  const online = all.filter(x => x.status !== 'verkauft'), sold = all.filter(x => x.status === 'verkauft');
+  const thumb = x => { const d = S.docs.find(d => d.saleId === x.id && /^image/.test(d.mime || '')); return d ? `<img class="thumb" data-doc="${d.id}" alt="">` : `<span class="thumb ph">${(SALE_KINDS[x.kind] || '📦').split(' ')[0]}</span>`; };
+  const plats = x => [x.pVinted && 'Vinted', x.pEbay && 'eBay', x.pKa && 'Kleinanzeigen'].filter(Boolean).join(' · ');
+  return {
+    title: 'Verkaufen', fab: '#/verkauf-edit/neu',
+    body: `<section class="card grid3"><div><small>Im Verkauf</small><b>${online.length}</b></div><div><small>Wert (Angebot)</small><b>${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))}</b></div><div><small>Verkauft</small><b class="pos">${eur(sold.reduce((s, x) => s + (x.soldCents || 0), 0))}</b></div></section>
+    <div class="chips">${['aktiv', 'verkauft', 'alle'].map(k => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${{ aktiv: 'Im Verkauf', verkauft: 'Verkauft', alle: 'Alle' }[k]}</a>`).join('')}</div>
+    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
+    <p class="muted pad small">Tipp: Bei „Preis prüfen“ siehst du, wofür gleiche Geräte bei eBay wirklich verkauft wurden. Einnahmen aus gelegentlichen privaten Verkäufen sind in der Regel steuerfrei (Ausnahmen z. B. bei Verkauf innerhalb eines Jahres nach Kauf über der Freigrenze) – im Zweifel prüfen.</p>`,
+    after: hydrateThumbs,
+  };
+}
+function vSaleEdit(id) {
+  const x = id === 'neu' ? { status: 'entwurf', condition: 'gut', kind: 'laptop', pKa: true, pEbay: true } : byId('sales', id);
+  if (!x) return notFound();
+  const tools = x.id ? `<section class="card"><h2>Preis prüfen</h2><div class="row wrap">
+      <a class="btn small" target="_blank" rel="noopener" href="https://www.ebay.de/sch/i.html?_nkw=${saleQ(x)}&LH_Sold=1&LH_Complete=1">eBay: verkaufte Preise</a>
+      <a class="btn small" target="_blank" rel="noopener" href="https://www.kleinanzeigen.de/s-${saleQ(x)}/k0">Kleinanzeigen</a>
+      <a class="btn small" target="_blank" rel="noopener" href="https://www.vinted.de/catalog?search_text=${saleQ(x)}">Vinted</a></div>
+    <h2>Anzeige aufgeben</h2><div class="row wrap"><button class="btn small primary" data-act="saleText" data-id="${x.id}">📋 Text kopieren</button>
+      ${x.pKa ? '<a class="btn small" target="_blank" rel="noopener" href="https://www.kleinanzeigen.de/p-anzeige-aufgeben.html">Kleinanzeigen ›</a>' : ''}
+      ${x.pEbay ? '<a class="btn small" target="_blank" rel="noopener" href="https://www.ebay.de/sl/prelist/suggest">eBay ›</a>' : ''}
+      ${x.pVinted ? '<a class="btn small" target="_blank" rel="noopener" href="https://www.vinted.de/items/new">Vinted ›</a>' : ''}</div>
+    <p class="muted small">Text kopieren, Plattform öffnen, Fotos aus der Galerie wählen, Text einfügen.</p></section>` : '';
+  const photos = x.id ? `<section class="card"><h2>Fotos (${S.docs.filter(d => d.saleId === x.id).length})</h2><div class="gallery">${S.docs.filter(d => d.saleId === x.id && /^image/.test(d.mime || '')).map(d => `<button class="gimg" data-act="openDoc" data-id="${d.id}"><img data-doc="${d.id}" alt=""></button>`).join('')}</div>${uploadButtons(new URLSearchParams({ saleId: x.id }).toString())}</section>` : '<p class="muted pad small">Nach dem Speichern kannst du Fotos hinzufügen.</p>';
+  return { title: x.id ? 'Verkauf' : 'Neues Gerät verkaufen', back: '#/verkauf', body: photos + tools + form('sales', x, '#/verkauf'), after: hydrateThumbs };
+}
+const thumbCache = new Map();
+async function hydrateThumbs() {
+  for (const img of document.querySelectorAll('img[data-doc]')) {
+    const id = img.dataset.doc;
+    try { if (!thumbCache.has(id)) { const d = byId('docs', id); thumbCache.set(id, URL.createObjectURL(new Blob([await Store.docBytes(d)], { type: d?.mime || 'image/jpeg' }))); } img.src = thumbCache.get(id); } catch { /* offline */ }
+  }
 }
