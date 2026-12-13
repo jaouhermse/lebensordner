@@ -279,6 +279,9 @@ function vHome() {
       ${tile('#/steuer', '🧾', `Steuer ${y}`, `${tax.length} Einträge`)}
       ${tile(`#/geld?p=j&m=${y}-01`, '📈', `Gewinn ${y}`, `${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}`)}
     </nav>
+    ${budgetCard(ym, month)}
+    ${(() => { const ab = findAbos(); if (!ab.length) return ''; const y = ab.reduce((s, x) => s + x.yearly, 0); return `<a class="card linkcard" href="#/abos">🔁 <b>${ab.length} regelmäßige Zahlungen</b> · ca. ${eur(y)} im Jahr ›</a>`; })()}
+    ${(() => { const c = elsterChecks(new Date().getFullYear()); const done = c.filter(x => x.ok).length; return `<a class="card linkcard" href="#/steuer?j=${new Date().getFullYear()}">🧾 Steuer ${new Date().getFullYear()}: ${done} von ${c.length} erledigt <span class="prog"><i style="width:${Math.round(done / c.length * 100)}%"></i></span></a>`; })()}
     <section class="card"><div class="split"><h2>Letzte 6 Monate</h2><a class="small muted" href="#/geld?p=j&m=${y}-01">Jahr ›</a></div>
       <div class="trend">${last6.map(([p, a, b]) => `<a href="#/geld?p=m&m=${p}" title="${eur(a)} / ${eur(b)}"><span class="bars"><i class="in" style="height:${Math.round(a / mx6 * 100)}%"></i><i class="out" style="height:${Math.round(b / mx6 * 100)}%"></i></span><small>${'JFMAMJJASOND'[Number(p.slice(5)) - 1]}</small></a>`).join('')}</div></section>
     ${top3.length ? `<section class="card"><h2>Größte Ausgaben ${esc(monthName(ym))}</h2>${top3.map(([c, v]) => `<a class="bar out" href="#/geld?p=m&m=${ym}&f=aus&k=${encodeURIComponent(c)}"><div class="split"><span>${esc(c)}</span><span>${eur(v)}</span></div><i style="width:${Math.max(2, Math.round(v / top3[0][1] * 100))}%"></i></a>`).join('')}</section>` : ''}
@@ -354,8 +357,8 @@ function vContract(id) {
     ${docsSection({ contractId: id }, S.docs.filter(d => d.contractId === id))}`,
   };
 }
-function vContractEdit(id) {
-  const c = id === 'neu' ? { type: 'haftpflicht', person: 'familie', interval: 'monatlich' } : byId('contracts', id);
+function vContractEdit(id, q) {
+  const c = id === 'neu' ? { type: q?.get('type') || 'haftpflicht', person: 'familie', interval: q?.get('iv') || 'monatlich', name: q?.get('name') || '', company: q?.get('name') || '', premiumCents: Number(q?.get('c')) || 0 } : byId('contracts', id);
   if (!c) return notFound();
   return { title: c.id ? 'Vertrag bearbeiten' : 'Neuer Vertrag', back: c.id ? `#/vertrag/${c.id}` : '#/vertraege', body: form('contracts', c, c.id ? `#/vertrag/${c.id}` : '#/vertraege') };
 }
@@ -446,6 +449,7 @@ function vMoney(_, q) {
     ${nX ? `<p class="muted pad small">🔁 ${nX} Umbuchungen zwischen deinen eigenen Konten (z. B. an „Jaouher Mselmi“, Pocket, PayPal ↔ Bank) zählen nicht als Einnahme oder Ausgabe. <a href="${link({ f: 'um', k: '' })}">ansehen</a></p>` : ''}
     <div class="row quick"><label class="btn primary">📥 Kontoauszug<input class="vh" type="file" accept=".csv,.txt,.pdf,text/csv,text/plain,application/pdf" data-bankimport></label>
       <a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
+    <div class="row quick"><a class="btn" href="#/abos">🔁 Abos & feste Kosten</a><a class="btn" href="#/budget">🎯 Budget</a></div>
     ${accCard}
     ${trend}
     <div class="chips">${chip({ f: 'alle', k: '' }, 'Alle', f === 'alle')}${chip({ f: 'ein', k: '' }, '+ Einnahmen', f === 'ein')}${chip({ f: 'aus', k: '' }, '− Ausgaben', f === 'aus')}${nX ? chip({ f: 'um', k: '' }, '🔁 Umbuchungen', f === 'um') : ''}</div>
@@ -583,6 +587,7 @@ function vTax(_, q) {
       ${Object.keys(sums).length ? Object.entries(sums).map(([f, s]) => `<div class="split"><span>${esc(f)}</span><b>${eur(s)}</b></div>`).join('') + `<div class="split total"><span>Gesamt</span><b>${eur(total)}</b></div>` : '<p class="muted">Noch keine Belege für dieses Jahr.</p>'}
       ${missing ? `<p class="warn">⚠️ ${missing} Eintrag/Einträge ohne Beleg-Datei.</p>` : ''}
     </section>
+    ${elsterCard(y)}
     <div class="row quick"><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
     <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
@@ -702,9 +707,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget,
 };
-const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home' };
+const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -821,6 +826,8 @@ function calendarEvents() {
   for (const d of S.deadlines) if (!d.done && d.due) ev.push({ uid: `frist-${d.id}`, date: d.due, title: d.title, desc: d.notes, alarmDays: d.remindDays || 0 });
   for (const c of S.contracts) { const n = nextNotice(c); if (n) ev.push({ uid: `kuendigung-${c.id}`, date: n, title: `Kündigungsfrist: ${c.name}`, desc: `${typeLabel(c)} · ${c.company} ${c.policyNumber}`.trim(), alarmDays: 14 }); }
   for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp) ev.push({ uid: `schaden-${c.id}`, date: c.followUp, title: `Schaden nachfragen: ${c.title}`, desc: c.claimNumber ? `Schadennummer ${c.claimNumber}` : '', alarmDays: 0 });
+  // Monatliche Erinnerung: Kontoauszüge hochladen (nächste 12 Monate, jeweils am 3.)
+  const d0 = new Date(); for (let i = 1; i <= 12; i++) { const d = new Date(d0.getFullYear(), d0.getMonth() + i, 3); const ym = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; ev.push({ uid: `auszug-${ym}`, date: `${ym}-03`, title: '📥 Kontoauszüge hochladen (Mein Leben)', desc: 'PSD Bank, C24, PayPal, Commerzbank – CSV oder PDF des Vormonats in „Mein Leben → Geld → Kontoauszug“ hochladen.', alarmDays: 0 }); }
   return ev;
 }
 function exportIcs() {
@@ -841,6 +848,16 @@ async function afterConnect() {
 }
 document.addEventListener('submit', async e => {
   const f = e.target;
+  if (f.dataset.budget !== undefined) {
+    e.preventDefault();
+    const v = {}; for (const [k, val] of new FormData(f)) { const c = parseEuro(String(val)); if (val && !Number.isNaN(c) && c > 0) v[k] = Math.abs(c); }
+    Store.save('meta', { id: 'budgets', value: v }); S = Store.state; toast('Budget gespeichert'); route(); return;
+  }
+  if (f.dataset.elster !== undefined) {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(f)); const v = {}; for (const k in d) v[k] = Number(String(d[k]).replace(',', '.')) || 0;
+    Store.save('meta', { id: 'elster' + f.dataset.elster, value: v }); applyElster(Number(f.dataset.elster), v); S = Store.state; toast('Gespeichert – Fahrten & Homeoffice neu berechnet'); route(); return;
+  }
   if (f.dataset.msearch !== undefined) {
     e.preventDefault();
     const h = location.hash.split('?'), p = new URLSearchParams(h[1] || '');
@@ -1201,4 +1218,108 @@ async function taxToDrive(year) {
   let n = 0;
   for (const t of items) { await put(`${String(++n).padStart(2, '0')} ${t.title.replace(/[^\p{L}\p{N} .,()+&-]/gu, '').slice(0, 70)}.html`, sub, taxHtml(t.title, taxCard(t))); }
   return n;
+}
+
+/* ---------- Meta-Helfer ---------- */
+const metaGet = (id, def) => S.meta.find(m => m.id === id)?.value ?? def;
+const normName = n => (n || '').replace(/\s*\(PayPal\)$/i, '').replace(/\b(gmbh|ag|s\.?a\.?r\.?l\.?|se|kg|co\.?|ohg|ltd|b\.v\.|europe|deutschland)\b.*$/i, '').replace(/[^\p{L}\p{N} +&.-]/gu, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/* ---------- Abo-Finder ---------- */
+function findAbos() {
+  const since = addDays(today(), -400), groups = {};
+  for (const m of S.money) {
+    if (m.amountCents >= 0 || isXfer(m) || !m.date || m.date < since) continue;
+    const k = normName(m.name || m.note); if (!k || k.length < 2) continue;
+    (groups[k] = groups[k] || []).push(m);
+  }
+  const out = [];
+  for (const [k, rows] of Object.entries(groups)) {
+    const months = new Set(rows.map(r => r.date.slice(0, 7)));
+    if (months.size < 3) continue;
+    const amts = rows.map(r => -r.amountCents).sort((a, b) => a - b), med = amts[Math.floor(amts.length / 2)];
+    const similar = amts.filter(x => Math.abs(x - med) <= Math.max(150, med * 0.2)).length;
+    if (similar / amts.length < 0.6 || rows.length / months.size > 3) continue;     // eher Einkäufe als Abo
+    const yearly = Math.round(med * Math.min(12, months.size) * 12 / Math.max(months.size, Math.min(12, months.size)));
+    const contract = S.contracts.find(c => { const n = normName(c.company) || normName(c.name); return n && (k.includes(n.split(' ')[0]) || n.includes(k.split(' ')[0])); });
+    const last = rows.map(r => r.date).sort().pop();
+    out.push({ key: k, name: rows[0].name.replace(/\s*\(PayPal\)$/, ''), monthly: med, yearly: med * 12, n: rows.length, months: months.size, last, category: rows[0].category, contract, active: last >= addDays(today(), -45) });
+  }
+  return out.sort((a, b) => b.active - a.active || b.yearly - a.yearly);
+}
+function vAbos() {
+  const ab = findAbos(), act = ab.filter(x => x.active), old = ab.filter(x => !x.active);
+  const sum = act.reduce((s, x) => s + x.monthly, 0);
+  const row = x => `<li><span class="grow"><b>${esc(x.name)}</b><small>${esc(x.category)} · ${x.n}× in ${x.months} Monaten · zuletzt ${fd(x.last)}${x.contract ? ` · 📄 <a href="#/vertrag/${x.contract.id}">${esc(x.contract.name)}</a>` : ''}</small></span>
+    <span class="amt neg">${eur(x.monthly)}<small class="inl">/Mon.</small></span>${x.contract ? '' : `<a class="icon" href="#/vertrag-edit/neu?name=${encodeURIComponent(x.name)}&c=${x.monthly}&type=${/handy|internet/i.test(x.category) ? 'handy' : /versich/i.test(x.category) ? 'vers_sonst' : /stream|abo/i.test(x.category) ? 'streaming' : 'sonstiges'}" aria-label="Als Vertrag anlegen" title="Als Vertrag anlegen">➕</a>`}</li>`;
+  return {
+    title: 'Abos & feste Kosten', back: '#/geld',
+    body: `<section class="card grid2"><div><small>Laufend pro Monat</small><b class="neg">${eur(sum)}</b></div><div><small>Pro Jahr</small><b class="neg">${eur(sum * 12)}</b></div></section>
+    <p class="muted pad small">Automatisch erkannt: Zahlungen, die in mindestens 3 Monaten mit ähnlichem Betrag vorkommen. ➕ legt daraus einen Vertrag an (mit Kündigungs-Erinnerung).</p>
+    <section class="card"><h2>Aktiv (${act.length})</h2>${act.length ? `<ul class="list">${act.map(row).join('')}</ul>` : '<p class="muted">Keine gefunden.</p>'}</section>
+    ${old.length ? `<details class="card"><summary>Nicht mehr aktiv (${old.length}) – evtl. gekündigt</summary><ul class="list">${old.map(row).join('')}</ul></details>` : ''}`,
+  };
+}
+
+/* ---------- Budget ---------- */
+function budgetCard(ym, monthRows) {
+  const b = metaGet('budgets', {}); const keys = Object.keys(b); if (!keys.length) return `<a class="card linkcard" href="#/budget">🎯 Budget festlegen – z. B. Restaurant max. 150 €/Monat ›</a>`;
+  const spent = {}; for (const m of monthRows) if (m.amountCents < 0) spent[m.category] = (spent[m.category] || 0) - m.amountCents;
+  const rows = keys.map(k => [k, spent[k] || 0, b[k]]).sort((x, y) => y[1] / y[2] - x[1] / x[2]);
+  const warn = rows.filter(r => r[1] >= r[2] * 0.8);
+  return `<section class="card"><div class="split"><h2>Budget ${esc(monthName(ym))}</h2><a class="small muted" href="#/budget">ändern ›</a></div>
+    ${warn.length ? `<p class="warn small">⚠️ ${warn.map(r => `${esc(r[0])} ${r[1] > r[2] ? 'überschritten' : 'fast erreicht'}`).join(' · ')}</p>` : '<p class="ok small">✅ Alles im Rahmen</p>'}
+    ${rows.slice(0, 5).map(([k, s, max]) => budgetBar(k, s, max, ym)).join('')}</section>`;
+}
+const budgetBar = (k, s, max, ym) => `<a class="bar ${s > max ? 'over' : s > max * 0.8 ? 'near' : 'out'}" href="#/geld?p=m&m=${ym}&f=aus&k=${encodeURIComponent(k)}"><div class="split"><span>${esc(k)}</span><span>${eur(s)} / ${eur(max)}</span></div><i style="width:${Math.min(100, Math.round(s / max * 100))}%"></i></a>`;
+function vBudget() {
+  const b = metaGet('budgets', {}), ym = today().slice(0, 7);
+  // Durchschnitt der letzten 3 vollen Monate als Hilfe
+  const avg = {}; const ms = [1, 2, 3].map(i => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; });
+  for (const m of real(S.money)) if (m.amountCents < 0 && ms.includes((m.date || '').slice(0, 7))) avg[m.category] = (avg[m.category] || 0) - m.amountCents / 3;
+  const spent = {}; for (const m of real(S.money)) if (m.amountCents < 0 && (m.date || '').startsWith(ym)) spent[m.category] = (spent[m.category] || 0) - m.amountCents;
+  const cats = MONEY_OUT.filter(c => !/^Umbuchung|Sparen/.test(c)).sort((x, y) => (avg[y] || 0) - (avg[x] || 0));
+  return {
+    title: 'Budget pro Monat', back: '#/geld',
+    body: `${Object.keys(b).length ? `<section class="card"><h2>${esc(monthName(ym))}</h2>${Object.keys(b).map(k => budgetBar(k, spent[k] || 0, b[k], ym)).join('')}</section>` : ''}
+    <form class="card form" data-budget><p class="muted small">Leer lassen = kein Budget. Grau = dein Durchschnitt der letzten 3 Monate.</p>
+    ${cats.map(c => `<label class="field budgetrow"><span>${esc(c)} <small class="muted">Ø ${eur(Math.round(avg[c] || 0))}</small></span><input name="${esc(c)}" inputmode="decimal" placeholder="—" value="${b[c] ? (b[c] / 100).toFixed(0) : ''}"></label>`).join('')}
+    <div class="row"><button class="btn primary" type="submit">Speichern</button></div></form>`,
+  };
+}
+
+/* ---------- ELSTER-Checkliste ---------- */
+function elsterChecks(y) {
+  const T = S.tax.filter(t => t.year === y), v = metaGet('elster' + y, {});
+  const hasDoc = re => T.some(t => re.test(t.title) && S.docs.some(d => d.taxId === t.id));
+  const acc = new Set(S.money.map(m => m.acct));
+  return [
+    { ok: S.docs.some(d => /lohnsteuer/i.test(d.name || '')) || T.some(t => t.category === 'nachweis' && /lohnsteuer/i.test(t.title)), txt: 'Lohnsteuerbescheinigung (kommt im Februar vom Arbeitgeber)' },
+    { ok: !!v.kmNbg, txt: 'Kilometer Wohnung Nürnberg → Büro eintragen' },
+    { ok: v.off1 !== undefined && v.off2 !== undefined, txt: 'Urlaubs-/Krankheitstage eintragen' },
+    { ok: hasDoc(/^Kita/), txt: 'Kita-Jahresbescheinigungen (BRK + Kitea) anhängen' },
+    { ok: hasDoc(/^Schreibtisch/), txt: 'Amazon-Rechnung Schreibtisch anhängen' },
+    { ok: hasDoc(/^Umzug/), txt: 'Umzugsrechnung Home2Home anhängen' },
+    { ok: [...acc].some(a => /commerzbank/i.test(a || '')), txt: 'Commerzbank-Kontoauszüge hochladen' },
+    { ok: !T.some(t => !t.amountCents && !/kitafino/i.test(t.title)), txt: 'Alle Einträge haben einen Betrag' },
+    { ok: !taxSuggestions(y).length, txt: 'Vorschläge aus Kontoauszügen geprüft' },
+  ];
+}
+function elsterCard(y) {
+  const c = elsterChecks(y), done = c.filter(x => x.ok).length, v = metaGet('elster' + y, {});
+  return `<section class="card"><div class="split"><h2>Checkliste ELSTER ${y}</h2><b>${done}/${c.length}</b></div><div class="prog"><i style="width:${Math.round(done / c.length * 100)}%"></i></div>
+    <ul class="checks">${c.map(x => `<li class="${x.ok ? 'ok' : ''}">${x.ok ? '✅' : '⬜'} ${esc(x.txt)}</li>`).join('')}</ul>
+    <details ${v.kmNbg ? '' : 'open'}><summary>Fahrten & Homeoffice berechnen</summary><form class="form" data-elster="${y}">
+      <label class="field"><span>km einfach: Wohnung Nürnberg → Büro</span><input name="kmNbg" inputmode="decimal" value="${v.kmNbg || ''}" placeholder="z. B. 6"></label>
+      <label class="field"><span>km einfach: Regensburg → Büro</span><input name="kmRgb" inputmode="decimal" value="${v.kmRgb || 105}"></label>
+      <label class="field"><span>Urlaub/krank 01.01.–20.09. (Arbeitstage)</span><input name="off1" inputmode="numeric" value="${v.off1 ?? ''}" placeholder="z. B. 20"></label>
+      <label class="field"><span>ab 21.09.: Urlaub/krank an Bürotagen (Mi/Fr)</span><input name="off2" inputmode="numeric" value="${v.off2 ?? ''}" placeholder="z. B. 3"></label>
+      <label class="field"><span>ab 21.09.: Urlaub/krank an Homeoffice-Tagen</span><input name="off3" inputmode="numeric" value="${v.off3 ?? ''}" placeholder="z. B. 5"></label>
+      <button class="btn primary" type="submit">Berechnen & speichern</button></form></details></section>`;
+}
+function applyElster(y, v) {
+  const set = (re, cents, note) => { const t = S.tax.find(x => x.year === y && re.test(x.title)); if (t) Store.save('tax', { ...t, amountCents: Math.max(0, Math.round(cents)), fixedCents: true, notes: note + '\n\n' + (t.notes || '').replace(/^Berechnet:.*\n\n/s, '') }); };
+  const d1 = Math.max(0, 179 - (v.off1 || 0)), d2 = Math.max(0, 28 - (v.off2 || 0)), d3 = Math.max(0, 45 - (v.off3 || 0));
+  if (v.kmNbg) set(/^Fahrten Nürnberg/, d1 * Math.floor(v.kmNbg) * 38, `Berechnet: ${d1} Tage × ${Math.floor(v.kmNbg)} km × 0,38 € = ${eur(d1 * Math.floor(v.kmNbg) * 38)}`);
+  set(/^Fahrten Regensburg/, d2 * Math.floor(v.kmRgb || 105) * 38, `Berechnet: ${d2} Tage × ${Math.floor(v.kmRgb || 105)} km × 0,38 € = ${eur(d2 * Math.floor(v.kmRgb || 105) * 38)}`);
+  set(/^Homeoffice/, Math.min(126000, d3 * 600), `Berechnet: ${d3} Tage × 6 € = ${eur(Math.min(126000, d3 * 600))}`);
 }

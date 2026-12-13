@@ -167,3 +167,10 @@ small.inl { display: inline; }
 .chips.wrap{flex-wrap:wrap;overflow:visible}
 button.chip{border:1px solid var(--line,#ddd);background:none;font:inherit}
 .ok{color:#0a7d3b}
+.prog{display:block;height:8px;background:#e5e7eb;border-radius:99px;overflow:hidden;margin:6px 0}
+.prog i{display:block;height:100%;background:linear-gradient(90deg,#16a34a,#22c55e)}
+.linkcard .prog{margin-top:6px}
+.checks{list-style:none;padding:0;margin:8px 0}.checks li{padding:4px 0}.checks li.ok{color:#64748b;text-decoration:line-through}
+.bar.over i{background:#dc2626!important}.bar.near i{background:#f59e0b!important}
+.budgetrow input{max-width:110px}
+.warn{color:#b45309}
