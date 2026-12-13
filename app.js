@@ -56,7 +56,7 @@ const TAX_CATS = {
 };
 const TABS = [
   ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'],
-  ['geld', '💶', 'Geld'], ['steuer', '🧾', 'Steuer'],
+  ['geld', '💶', 'Geld'], ['sparen', '🐷', 'Sparen'], ['steuer', '🧾', 'Steuer'],
 ];
 
 /* ---------- Hilfen ---------- */
@@ -707,7 +707,7 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen,
 };
 const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld' };
 
@@ -848,6 +848,19 @@ async function afterConnect() {
 }
 document.addEventListener('submit', async e => {
   const f = e.target;
+  if (f.dataset.goal !== undefined) {
+    e.preventDefault();
+    const d = new FormData(f), goals = [...metaGet('goals', [])];
+    const g = { id: f.dataset.goal || rid(), name: String(d.get('name') || 'Sparziel').trim(), target: Math.abs(parseEuro(String(d.get('target') || '0'))) || 0, monthly: Math.abs(parseEuro(String(d.get('monthly') || '0'))) || 0, until: String(d.get('until') || ''), icon: String(d.get('icon') || '🎯') };
+    const i = goals.findIndex(x => x.id === g.id); if (i >= 0) goals[i] = { ...goals[i], ...g }; else goals.push({ ...g, saved: 0, log: [] });
+    Store.save('meta', { id: 'goals', value: goals }); S = Store.state; toast('Sparziel gespeichert'); go('#/sparen'); return;
+  }
+  if (f.dataset.deposit !== undefined) {
+    e.preventDefault();
+    const c = parseEuro(String(new FormData(f).get('amt') || '')); if (Number.isNaN(c) || !c) return toast('Betrag eingeben', true);
+    const goals = metaGet('goals', []).map(g => g.id === f.dataset.deposit ? { ...g, saved: (g.saved || 0) + c, log: [...(g.log || []), { d: today(), c }].slice(-50) } : g);
+    Store.save('meta', { id: 'goals', value: goals }); S = Store.state; toast(c > 0 ? 'Eingezahlt 🐷' : 'Entnommen'); route(); return;
+  }
   if (f.dataset.budget !== undefined) {
     e.preventDefault();
     const v = {}; for (const [k, val] of new FormData(f)) { const c = parseEuro(String(val)); if (val && !Number.isNaN(c) && c > 0) v[k] = Math.abs(c); }
@@ -1120,6 +1133,10 @@ document.addEventListener('click', async e => {
       toast(`${n} Belege im Drive-Ordner „Steuer ${b.dataset.year}“ ✅`);
     }
     else if (a === 'impbank' && importDraft) { importDraft.account = b.dataset.v; const keep = window.scrollY; route(); window.scrollTo(0, keep); }
+    else if (a === 'delGoal') {
+      if (!confirm('Sparziel löschen?')) return;
+      Store.save('meta', { id: 'goals', value: metaGet('goals', []).filter(g => g.id !== b.dataset.id) }); S = Store.state; route();
+    }
     else if (a === 'mselCat') {
       const ids = [...document.querySelectorAll('[data-msel]:checked')].map(x => x.dataset.msel);
       const cat = document.querySelector('[data-mselcat]').value, learn = document.querySelector('[data-mselrule]')?.checked;
@@ -1323,4 +1340,42 @@ function applyElster(y, v) {
   if (v.kmNbg) set(/^Fahrten Nürnberg/, d1 * Math.floor(v.kmNbg) * 38, `Berechnet: ${d1} Tage × ${Math.floor(v.kmNbg)} km × 0,38 € = ${eur(d1 * Math.floor(v.kmNbg) * 38)}`);
   set(/^Fahrten Regensburg/, d2 * Math.floor(v.kmRgb || 105) * 38, `Berechnet: ${d2} Tage × ${Math.floor(v.kmRgb || 105)} km × 0,38 € = ${eur(d2 * Math.floor(v.kmRgb || 105) * 38)}`);
   set(/^Homeoffice/, Math.min(126000, d3 * 600), `Berechnet: ${d3} Tage × 6 € = ${eur(Math.min(126000, d3 * 600))}`);
+}
+
+/* ---------- Sparen ---------- */
+function vSparen(_, q) {
+  const goals = metaGet('goals', []), y = new Date().getFullYear(), edit = q.get('edit');
+  const yr = real(S.money.filter(m => (m.date || '').startsWith(String(y))));
+  const inc = yr.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), out = yr.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
+  const rate = inc ? Math.round((inc - out) / inc * 100) : 0;
+  // Pocket / Sparkonto-Bewegungen aus Kontoauszügen
+  const pocket = S.money.filter(m => /pocket|spar/i.test(`${m.name} ${m.purpose} ${m.note}`) && (m.date || '').startsWith(String(y)));
+  const pocketNet = -pocket.reduce((s, m) => s + m.amountCents, 0);
+  const months = new Date().getMonth() + 1;
+  const total = goals.reduce((s, g) => s + (g.saved || 0), 0);
+  const goalCard = g => {
+    const p = g.target ? Math.min(100, Math.round((g.saved || 0) / g.target * 100)) : 0, rest = Math.max(0, (g.target || 0) - (g.saved || 0));
+    const eta = g.monthly && rest ? (() => { const d = new Date(); d.setMonth(d.getMonth() + Math.ceil(rest / g.monthly)); return monthName(`${d.getFullYear()}-${pad(d.getMonth() + 1)}`); })() : '';
+    const need = g.until && rest ? (() => { const [yy, mm] = g.until.split('-').map(Number), now = new Date(); const n = Math.max(1, (yy - now.getFullYear()) * 12 + (mm - 1 - now.getMonth())); return Math.ceil(rest / n); })() : 0;
+    return `<section class="card goal"><div class="split"><h2>${esc(g.icon || '🎯')} ${esc(g.name)}</h2><span><a class="icon" href="#/sparen?edit=${g.id}">✏️</a><button class="icon" data-act="delGoal" data-id="${g.id}">🗑️</button></span></div>
+      <div class="split"><b class="pos">${eur(g.saved || 0)}</b><span class="muted">von ${eur(g.target || 0)}</span></div><div class="prog big"><i style="width:${p}%"></i></div>
+      <small class="muted">${p} % · noch ${eur(rest)}${g.monthly ? ` · ${eur(g.monthly)}/Monat → fertig ca. ${esc(eta)}` : ''}${need ? ` · für ${esc(g.until)} nötig: ${eur(need)}/Monat` : ''}</small>
+      <form class="row" data-deposit="${g.id}"><input name="amt" inputmode="decimal" placeholder="Betrag (− für Entnahme)" style="flex:1"><button class="btn small primary">🐷 Einzahlen</button></form></section>`;
+  };
+  const e = edit ? goals.find(g => g.id === edit) || {} : null;
+  const formHtml = `<details class="card" ${e || !goals.length ? 'open' : ''}><summary>${e?.id ? 'Sparziel bearbeiten' : '➕ Neues Sparziel'}</summary><form class="form" data-goal="${e?.id || ''}">
+    <label class="field"><span>Wofür?</span><input name="name" value="${esc(e?.name || '')}" placeholder="z. B. Notgroschen, Urlaub Tunesien, Auto" required></label>
+    <label class="field"><span>Symbol</span><input name="icon" value="${esc(e?.icon || '🎯')}" maxlength="4"></label>
+    <label class="field"><span>Ziel (€)</span><input name="target" inputmode="decimal" value="${e?.target ? (e.target / 100).toFixed(0) : ''}" placeholder="z. B. 5000"></label>
+    <label class="field"><span>Sparrate pro Monat (€)</span><input name="monthly" inputmode="decimal" value="${e?.monthly ? (e.monthly / 100).toFixed(0) : ''}" placeholder="z. B. 200"></label>
+    <label class="field"><span>Bis wann? (optional)</span><input name="until" type="month" value="${esc(e?.until || '')}"></label>
+    <button class="btn primary" type="submit">Speichern</button></form></details>`;
+  return {
+    title: 'Sparen',
+    body: `<section class="card grid3"><div><small>Gespart gesamt</small><b class="pos">${eur(total)}</b></div><div><small>Übrig ${y}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div><div><small>Sparquote</small><b>${rate} %</b></div></section>
+    <p class="muted pad small">Sparquote = was von deinen Einnahmen ${y} übrig bleibt (ohne Umbuchungen). Im Schnitt ${eur(Math.round((inc - out) / months))} pro Monat.${pocket.length ? ` C24-Pockets ${y}: ${pocketNet >= 0 ? '+' : ''}${eur(pocketNet)} netto in ${pocket.length} Umbuchungen.` : ''}</p>
+    ${goals.map(goalCard).join('')}
+    ${formHtml}
+    <details class="card"><summary>💡 Tipps</summary><ul class="small"><li>Notgroschen zuerst: ca. 3 Netto-Monatsgehälter.</li><li>Sparrate als Dauerauftrag direkt nach dem Gehalt (z. B. in einen C24-Pocket).</li><li>Unter <a href="#/abos">Abos</a> und <a href="#/budget">Budget</a> findest du, wo Geld frei wird.</li></ul></details>`,
+  };
 }

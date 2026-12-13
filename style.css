@@ -174,3 +174,4 @@ button.chip{border:1px solid var(--line,#ddd);background:none;font:inherit}
 .bar.over i{background:#dc2626!important}.bar.near i{background:#f59e0b!important}
 .budgetrow input{max-width:110px}
 .warn{color:#b45309}
+.prog.big{height:14px}.goal form input{padding:8px}
