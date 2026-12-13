@@ -298,14 +298,14 @@ function suggestTax(r, contracts) {
 /* ---------- Steuerbelege lesen (PDF-Text bzw. Texterkennung bei Fotos) ---------- */
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
 let _pdfjs = null, _ocr = null;
-async function pdfText(buf) {
+async function pdfText(buf, maxPages = 4) {
   if (!_pdfjs) {
     _pdfjs = await import(PDFJS + 'pdf.min.mjs');
     _pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
   }
   const doc = await _pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
   let out = '';
-  for (let i = 1; i <= Math.min(doc.numPages, 4); i++) {
+  for (let i = 1; i <= Math.min(doc.numPages, maxPages); i++) {
     const c = await (await doc.getPage(i)).getTextContent();
     const rows = {};
     for (const it of c.items) { if (!it.str) continue; const y = Math.round(it.transform[5] / 3); (rows[y] ||= []).push(it); }

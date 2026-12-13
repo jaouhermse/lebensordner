@@ -895,7 +895,7 @@ document.addEventListener('change', async e => {
     try {
       if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
         toast('Lese PDF-Kontoauszug …');
-        const text = await pdfText(await file.arrayBuffer());
+        const text = await pdfText(await file.arrayBuffer(), 60);
         const rows = parsePastedText(text, new Date());
         if (!rows.length) throw new Error('Im PDF wurden keine Buchungen erkannt. Ist es ein eingescanntes Bild? Dann bitte CSV-Export nutzen.');
         importDraft = null;
