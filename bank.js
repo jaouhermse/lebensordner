@@ -212,6 +212,13 @@ function markDuplicates(rows, existing) {
 /* ---------- Kategorien ---------- */
 const KEYWORDS = [
   // häufige Händler (zuerst geprüft)
+  ['Erstattung', /auslagen|kulanz|cnfans|^douglas|r(ü|ue)ckzahlung/i, 1],
+  ['Zinsen & Dividenden', /^c24 bank/i, 1],
+  ['Tabak & Kiosk', /tabak|tobacco|sgat-vr|ls stresemannplatz|kiosk|lottoannahme|lotto/i, -1],
+  ['Freizeit', /legoland|lego |freizeitland|liga der roboter|thewheel|gelateria|eisdiele/i, -1],
+  ['Restaurant & Lieferdienst', /chicken|al king|brezen|holidays snc|bar gelateria|grill|kebap|kebab/i, -1],
+  ['Streaming & Abos', /^google\b|google play|youtube/i, -1],
+  ['Online-Shopping', /paypal europe.*pp\.9181|^nya\*|internet downl/i, -1],
   ['Erstattung', /storno|abbuchung vom paypa|r(ü|ue)ckerstattung|gutschrift.*(amazon|temu|ebay)|aok-bayern/i, 1],
   ['Streaming & Abos', /apple services|apple\.com\/bill|disneyplus|disney\+|netflix|spotify|dazn|google one|youtube premium/i, -1],
   ['Bus & Bahn', /logpay|vag n(ü|ue)rnberg|\brvv\b|deutsche bahn|db vertrieb|flixbus/i, -1],
