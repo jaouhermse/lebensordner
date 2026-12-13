@@ -52,6 +52,7 @@ const COLUMN_RULES = {
   status: [/^status$/],
   currency: [/^waehrung$/, /^currency$/],
   txid: [/^transaktionscode$/, /^transactionid$/],
+  ownIban: [/^auftragskonto$/, /^ibanauftragskonto$/, /^kontonummerauftragskonto/],
 };
 const EXCLUDE = {
   amount: /saldo|ursprung|auslagen|fremdwaehrung|kontostand|gebuehr|versand|versicherung|steuer|shipping|insurance|tax/,
@@ -104,7 +105,7 @@ function readStatement(text, colsOverride) {
   const header = all[hi];
   if (colsOverride) cols = { ...cols, ...colsOverride };
   const source = cols.txid !== undefined || /paypal/i.test(all.slice(0, hi + 1).flat().join(' ')) ? 'paypal' : 'bank';
-  return { header, data: all.slice(hi + 1), cols, delim, source };
+  return { header, data: all.slice(hi + 1), cols, delim, source, pre: all.slice(0, hi + 1).flat().join(' ') };
 }
 function statementRows(st) {
   const { data, cols } = st, out = [];
@@ -349,4 +350,23 @@ function parseReceipt(text, fileName, contracts) {
   const category = taxCategoryFromText(all, contracts);
   const title = (vendor && !/^(img|image|scan|foto|photo|dok|pxl)/i.test(vendor) ? vendor : base) || 'Beleg';
   return { amountCents: best?.c || 0, date, title: title.slice(0, 80), category, hasText: text.trim().length > 20 };
+}
+
+
+/* ---------- Konto erkennen (Bank / PayPal) ---------- */
+function detectAccount(st, fileName) {
+  if (!st) return '';
+  if (st.source === 'paypal') return 'PayPal';
+  const hay = `${st.pre || ''} ${fileName || ''}`.toLowerCase();
+  const banks = [['ing', /\bing\b|ing-diba|umsatzanzeige/], ['DKB', /\bdkb\b|kontostand vom/], ['Sparkasse', /sparkasse|\bspk\b|camt/], ['comdirect', /comdirect/],
+    ['Volksbank', /volksbank|raiffeisen|\bvr[ -]?bank|bezeichnung auftragskonto/], ['N26', /\bn26\b/], ['Postbank', /postbank/], ['Commerzbank', /commerzbank/],
+    ['Revolut', /revolut/], ['Deutsche Bank', /deutsche bank/], ['Targobank', /targo/], ['Consorsbank', /consors/]];
+  let name = '';
+  for (const [n, re] of banks) if (re.test(hay)) { name = n === 'ing' ? 'ING' : n; break; }
+  if (!name && st.cols.ownIban !== undefined) name = 'Sparkasse'; // CSV-CAMT-Format nutzen v. a. Sparkassen
+  let iban = '';
+  if (st.cols.ownIban !== undefined) iban = (st.data.find(r => r[st.cols.ownIban]) || [])[st.cols.ownIban] || '';
+  if (!iban) iban = ((st.pre || '').match(/DE\d{2}[\d ]{12,30}/) || [''])[0];
+  const tail = iban.replace(/\s/g, '').slice(-4);
+  return (name || 'Girokonto') + (tail ? ` …${tail}` : '');
 }

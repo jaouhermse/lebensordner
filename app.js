@@ -175,6 +175,7 @@ const SPECS = {
     { k: 'amountCents', label: 'Betrag (€)', t: 'money' },
     { k: 'category', label: 'Kategorie', t: 'select', o: v => `<optgroup label="Ausgaben">${MONEY_OUT.map(c => `<option ${c === v ? 'selected' : ''}>${esc(c)}</option>`).join('')}</optgroup><optgroup label="Einnahmen">${MONEY_IN.map(c => `<option ${c === v ? 'selected' : ''}>${esc(c)}</option>`).join('')}</optgroup>` },
     { k: 'date', label: 'Datum', t: 'date' },
+    { k: 'acct', label: 'Konto', t: 'select', o: v => { const a = accounts(); if (v && !a.includes(v)) a.push(v); return a.map(x => `<option ${x === (v || 'Bargeld') ? 'selected' : ''}>${esc(x)}</option>`).join(''); } },
     { k: 'note', label: 'Notiz' },
   ],
   tax: () => [
@@ -379,38 +380,63 @@ function vDeadlineEdit(id) {
   return { title: d.id ? 'Termin / Frist' : 'Neuer Termin', back: '#/home', body: `<p class="muted pad small">📅 Wird automatisch in deinen Google Kalender „Mein Leben“ eingetragen – mit Erinnerung.</p>` + form('deadlines', d, '#/home') };
 }
 
+function accounts() {
+  const set = new Set(S.money.map(m => m.acct).filter(Boolean));
+  set.add('Bargeld');
+  return [...set].sort((a, b) => a === 'Bargeld' ? 1 : b === 'Bargeld' ? -1 : a.localeCompare(b));
+}
+const acctOf = m => m.acct || 'Bargeld';
 function vMoney(_, q) {
+  const per = q.get('p') || 'm';                        // m = Monat, j = Jahr
   const ym = q.get('m') || today().slice(0, 7);
-  const f = q.get('f') || 'alle';
   const [y, m] = ym.split('-').map(Number);
-  const shift = n => { const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
-  const month = S.money.filter(x => (x.date || '').startsWith(ym)).sort((a, b) => b.date.localeCompare(a.date) || (b.u || 0) - (a.u || 0));
-  const inc = month.filter(x => x.amountCents > 0).reduce((s, x) => s + x.amountCents, 0);
-  const out = month.filter(x => x.amountCents < 0).reduce((s, x) => s - x.amountCents, 0);
-  const list = month.filter(x => f === 'alle' || (f === 'ein' ? x.amountCents > 0 : x.amountCents < 0));
+  const f = q.get('f') || 'alle', acc = q.get('a') || '', k = q.get('k');
+  const link = (o = {}) => '#/geld?' + new URLSearchParams({ p: per, m: ym, f, ...(acc ? { a: acc } : {}), ...(k ? { k } : {}), ...o }).toString().replace(/&?(a|k)=(?=&|$)/g, '');
+  const shift = n => { const d = per === 'j' ? new Date(y + n, m - 1, 1) : new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+  const prefix = per === 'j' ? String(y) : ym;
+  const period = S.money.filter(x => (x.date || '').startsWith(prefix));
+  const inAcc = acc ? period.filter(x => acctOf(x) === acc) : period;
+  const sum = (rows, sign) => rows.filter(x => sign > 0 ? x.amountCents > 0 : x.amountCents < 0).reduce((s, x) => s + Math.abs(x.amountCents), 0);
+  const inc = sum(inAcc, 1), out = sum(inAcc, -1);
+  const list = inAcc.filter(x => f === 'alle' || (f === 'ein' ? x.amountCents > 0 : x.amountCents < 0)).sort((a, b) => b.date.localeCompare(a.date) || (b.u || 0) - (a.u || 0));
+  const shown = k ? list.filter(x => x.category === k) : list;
   const breakdown = (rows, title, cls) => {
     const cats = {};
     for (const x of rows) cats[x.category] = (cats[x.category] || 0) + Math.abs(x.amountCents);
     const top = Object.entries(cats).sort((a, b) => b[1] - a[1]);
     if (!top.length) return '';
-    const max = top[0][1];
-    return `<section class="card"><h2>${title}</h2>${top.map(([c, v]) => `<a class="bar ${cls}" href="#/geld?m=${ym}&f=${cls === 'in' ? 'ein' : 'aus'}&k=${encodeURIComponent(c)}"><div class="split"><span>${esc(c)}</span><span>${eur(v)}</span></div><i style="width:${Math.max(2, Math.round(v / max * 100))}%"></i></a>`).join('')}</section>`;
+    const max = top[0][1], tot = top.reduce((s, x) => s + x[1], 0);
+    return `<section class="card"><h2>${title}</h2>${top.map(([c, v]) => `<a class="bar ${cls}" href="${link({ f: cls === 'in' ? 'ein' : 'aus', k: c })}"><div class="split"><span>${esc(c)}</span><span>${eur(v)} <small class="inl">${Math.round(v / tot * 100)} %</small></span></div><i style="width:${Math.max(2, Math.round(v / max * 100))}%"></i></a>`).join('')}</section>`;
   };
-  const k = q.get('k');
-  const shown = k ? list.filter(x => x.category === k) : list;
-  const chip = (val, label) => `<a class="chip ${f === val ? 'on' : ''}" href="#/geld?m=${ym}&f=${val}">${label}</a>`;
-  const rowHtml = x => `<li><a href="#/geld-edit/${x.id}"><span class="date">${fd(x.date).slice(0, 6)}</span><span><b>${esc(x.name || x.category)}</b><small>${x.name ? esc(x.category) + (x.purpose ? ' · ' + esc(x.purpose.slice(0, 50)) : '') : esc(x.note)}</small></span><span class="amt ${x.amountCents < 0 ? 'neg' : 'pos'}">${eur(x.amountCents)}</span></a></li>`;
+  // Statistik pro Konto
+  const accs = accounts().filter(a => period.some(x => acctOf(x) === a));
+  const accCard = accs.length > 1 || (accs.length === 1 && accs[0] !== 'Bargeld') ? `<section class="card"><h2>Konten</h2>
+    <a class="acct ${acc ? '' : 'on'}" href="${link({ a: '', k: '' })}"><b>Alle Konten</b><span class="pos">+${eur(sum(period, 1))}</span><span class="neg">−${eur(sum(period, -1))}</span></a>
+    ${accs.map(a => { const r = period.filter(x => acctOf(x) === a); return `<a class="acct ${acc === a ? 'on' : ''}" href="${link({ a, k: '' })}"><b>${a === 'PayPal' ? '🅿️ ' : a === 'Bargeld' ? '💵 ' : '🏦 '}${esc(a)}</b><span class="pos">+${eur(sum(r, 1))}</span><span class="neg">−${eur(sum(r, -1))}</span></a>`; }).join('')}</section>` : '';
+  // Verlauf (nur Jahresansicht): Ausgaben pro Monat
+  let trend = '';
+  if (per === 'j') {
+    const months = Array.from({ length: 12 }, (_, i) => { const p = `${y}-${pad(i + 1)}`; const r = inAcc.filter(x => x.date.startsWith(p)); return [i, sum(r, 1), sum(r, -1)]; });
+    const mx = Math.max(1, ...months.map(x => Math.max(x[1], x[2])));
+    trend = `<section class="card"><h2>Verlauf ${y}</h2><div class="trend">${months.map(([i, a, b]) => `<a href="#/geld?p=m&m=${y}-${pad(i + 1)}${acc ? '&a=' + encodeURIComponent(acc) : ''}" title="${eur(a)} / ${eur(b)}"><span class="bars"><i class="in" style="height:${Math.round(a / mx * 100)}%"></i><i class="out" style="height:${Math.round(b / mx * 100)}%"></i></span><small>${'JFMAMJJASOND'[i]}</small></a>`).join('')}</div><small class="muted">grün = Einnahmen, rot = Ausgaben · Monat antippen</small></section>`;
+  }
+  const chip = (o, label, on) => `<a class="chip ${on ? 'on' : ''}" href="${link(o)}">${label}</a>`;
+  const rowHtml = x => `<li><a href="#/geld-edit/${x.id}"><span class="date">${fd(x.date).slice(0, 6)}</span><span><b>${esc(x.name || x.category)}</b><small>${x.name ? esc(x.category) : esc(x.note)}${!acc && x.acct ? ' · ' + esc(x.acct) : ''}${x.purpose ? ' · ' + esc(x.purpose.slice(0, 40)) : ''}</small></span><span class="amt ${x.amountCents < 0 ? 'neg' : 'pos'}">${eur(x.amountCents)}</span></a></li>`;
+  const title = per === 'j' ? `Jahr ${y}` : monthName(ym);
   return {
     title: 'Geld', fab: `#/geld-edit/neu?m=${ym}`,
-    body: `<div class="monthnav"><a class="btn small" href="#/geld?m=${shift(-1)}&f=${f}">‹</a><b>${esc(monthName(ym))}</b><a class="btn small" href="#/geld?m=${shift(1)}&f=${f}">›</a></div>
+    body: `<div class="chips">${chip({ p: 'm', k: '' }, 'Monat', per === 'm')}${chip({ p: 'j', k: '' }, 'Jahr', per === 'j')}</div>
+    <div class="monthnav"><a class="btn small" href="${link({ m: shift(-1) })}">‹</a><b>${esc(title)}${acc ? ' · ' + esc(acc) : ''}</b><a class="btn small" href="${link({ m: shift(1) })}">›</a></div>
     <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>Übrig</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div></section>
     <div class="row quick"><label class="btn primary">📥 CSV-Import<input class="vh" type="file" accept=".csv,.txt,text/csv,text/plain" data-bankimport></label>
       <a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
-    <div class="chips">${chip('alle', 'Alle')}${chip('ein', '+ Einnahmen')}${chip('aus', '− Ausgaben')}</div>
-    ${f !== 'aus' ? breakdown(month.filter(x => x.amountCents > 0), 'Einnahmen nach Kategorie', 'in') : ''}
-    ${f !== 'ein' ? breakdown(month.filter(x => x.amountCents < 0), 'Ausgaben nach Kategorie', 'out') : ''}
-    <section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2>${k ? `<a class="btn small" href="#/geld?m=${ym}&f=${f}">alle zeigen</a>` : ''}</div>
-      ${shown.length ? `<ul class="list">${shown.map(rowHtml).join('')}</ul>` : '<p class="muted">Keine Buchungen.</p>'}</section>`,
+    ${accCard}
+    ${trend}
+    <div class="chips">${chip({ f: 'alle', k: '' }, 'Alle', f === 'alle')}${chip({ f: 'ein', k: '' }, '+ Einnahmen', f === 'ein')}${chip({ f: 'aus', k: '' }, '− Ausgaben', f === 'aus')}</div>
+    ${f !== 'aus' ? breakdown(inAcc.filter(x => x.amountCents > 0), 'Einnahmen nach Kategorie', 'in') : ''}
+    ${f !== 'ein' ? breakdown(inAcc.filter(x => x.amountCents < 0), 'Ausgaben nach Kategorie', 'out') : ''}
+    <section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2>${k ? `<a class="btn small" href="${link({ k: '' })}">alle zeigen</a>` : ''}</div>
+      ${shown.length ? `<ul class="list">${shown.slice(0, 300).map(rowHtml).join('')}</ul>${shown.length > 300 ? '<p class="muted small">Nur die neuesten 300 angezeigt.</p>' : ''}` : '<p class="muted">Keine Buchungen.</p>'}</section>`,
   };
 }
 function vMoneyEdit(id, q) {
@@ -435,7 +461,7 @@ function buildDraft(st, fileName, parsed) {
     const skip = r.dup || r.transfer;
     return { ...r, category: s.category, why: s.why, include: !skip, changed: false, tax: tax || 'sonstiges', taxOn: !!tax && !skip };
   });
-  importDraft = { st, fileName, rows };
+  importDraft = { st, fileName, rows, account: parsed ? (importDraft?.account || '') : detectAccount(st, fileName) };
 }
 function catOptions(sel, isIn) {
   return (isIn ? MONEY_IN : MONEY_OUT).map(c => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
@@ -457,6 +483,8 @@ function vImport() {
         <label class="field"><span>Datum</span>${sel('date')}</label><label class="field"><span>Betrag</span>${sel('amount')}</label>
         <label class="field"><span>Name (Empfänger / Auftraggeber)</span>${sel('name')}</label><label class="field"><span>Verwendungszweck</span>${sel('purpose')}</label>
       </details>` : ''}</section>
+    <section class="card"><label class="field" style="margin:0"><span>Konto (z. B. Sparkasse, ING, PayPal)</span><input data-impacct list="acctlist" value="${esc(importDraft.account)}" placeholder="z. B. Sparkasse Giro"></label>
+      <datalist id="acctlist">${accounts().map(a => `<option value="${esc(a)}">`).join('')}<option value="PayPal"></datalist></section>
     <section class="card grid3"><div><small>Auswahl</small><b>${n}</b></div><div><small>+ Einnahmen</small><b class="pos">${eur(inc)}</b></div><div><small>− Ausgaben</small><b class="neg">${eur(out)}</b></div></section>
     ${nTax ? `<p class="card small">🧾 <b>${nTax} Buchung(en)</b> sind vermutlich steuerlich interessant und werden automatisch unter „Steuer“ eingetragen. Haken entfernen, wenn nicht.</p>` : ''}
     <p class="muted pad small">Kategorien sind vorgeschlagen. Tippe eine an, um sie zu ändern – die App merkt sich das für diesen Namen und wendet es auf gleiche Buchungen an.</p>
@@ -880,6 +908,7 @@ document.addEventListener('change', async e => {
     importDraft.rows[Number(inp.dataset.impinc)].include = inp.checked;
     const keep = window.scrollY; route(); window.scrollTo(0, keep); return;
   }
+  if (inp.dataset.impacct !== undefined && importDraft) { importDraft.account = inp.value.trim(); return; }
   if (inp.dataset.imptax !== undefined && importDraft) {
     importDraft.rows[Number(inp.dataset.imptax)].taxOn = inp.checked;
     const keep = window.scrollY; route(); window.scrollTo(0, keep); return;
@@ -940,7 +969,7 @@ document.addEventListener('click', async e => {
     }
     else if (a === 'commitImport' && importDraft) {
       const rows = importDraft.rows.filter(r => r.include);
-      const saved = Store.saveMany('money', rows.map(r => ({ date: r.date, amountCents: r.amountCents, category: r.category, note: (r.name || r.purpose || '').slice(0, 80), name: r.name, purpose: r.purpose, imp: r.imp, src: r.src || 'bank' })));
+      const saved = Store.saveMany('money', rows.map(r => ({ date: r.date, amountCents: r.amountCents, category: r.category, note: (r.name || r.purpose || '').slice(0, 80), name: r.name, purpose: r.purpose, imp: r.imp, src: r.src || 'bank', acct: importDraft.account || (r.src === 'paypal' ? 'PayPal' : 'Girokonto') })));
       for (const r of rows) if (r.changed && r.name) upsertRule(r.name, r.category);
       const taxRows = rows.map((r, i) => [r, saved[i]]).filter(([r]) => r.taxOn && r.amountCents < 0);
       if (taxRows.length) linkTax(taxRows.map(([r, m]) => [m, r.tax]));
@@ -950,7 +979,7 @@ document.addEventListener('click', async e => {
       }
       importDraft = null;
       toast(`${rows.length} Buchungen übernommen${taxRows.length ? `, ${taxRows.length} davon in Steuer` : ''}`);
-      S = Store.state; go(`#/geld?m=${last.slice(0, 7)}`);
+      S = Store.state; go(`#/geld?p=m&m=${last.slice(0, 7)}`);
     }
     else if (a === 'commitTaxImport' && taxDraft) {
       const rows = taxDraft.rows.filter(r => r.include);
