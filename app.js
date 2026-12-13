@@ -562,7 +562,7 @@ function vRules() {
   const rules = [...S.rules].sort((a, b) => a.match.localeCompare(b.match));
   return {
     title: 'Kategorie-Regeln', back: '#/geld',
-    body: `<p class="muted pad small">Die App lernt automatisch: Wenn du bei einer importierten Buchung die Kategorie änderst, wird hier eine Regel gespeichert. Bekannte Firmen (REWE, Aral, Telekom …) und deine Versicherungen erkennt sie auch ohne Regel.</p>
+    body: `<div class="row pad"><button class="btn primary" data-act="applyRules">🔄 Regeln auf alle ${S.money.length} Buchungen anwenden</button></div><p class="muted pad small">Die App lernt automatisch: Wenn du bei einer importierten Buchung die Kategorie änderst, wird hier eine Regel gespeichert. Bekannte Firmen (REWE, Aral, Telekom …) und deine Versicherungen erkennt sie auch ohne Regel.</p>
     <section class="card">${rules.length ? `<ul class="list">${rules.map(r => `<li><span class="grow"><b>${esc(r.match)}</b><small>→ ${esc(r.category)}</small></span><button class="icon" data-act="delRule" data-id="${r.id}" aria-label="Löschen">🗑️</button></li>`).join('')}</ul>` : '<p class="muted">Noch keine eigenen Regeln.</p>'}</section>`,
   };
 }
@@ -581,6 +581,7 @@ function vTax(_, q) {
       ${Object.keys(sums).length ? Object.entries(sums).map(([f, s]) => `<div class="split"><span>${esc(f)}</span><b>${eur(s)}</b></div>`).join('') + `<div class="split total"><span>Gesamt</span><b>${eur(total)}</b></div>` : '<p class="muted">Noch keine Belege für dieses Jahr.</p>'}
       ${missing ? `<p class="warn">⚠️ ${missing} Eintrag/Einträge ohne Beleg-Datei.</p>` : ''}
     </section>
+    <div class="row quick"><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
     <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
       ${items.length ? `<button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button>` : ''}</div>
@@ -1060,6 +1061,21 @@ document.addEventListener('click', async e => {
       const [t] = linkTax([[m, cat]]);
       toast('In Steuer eingetragen – Kategorie prüfen und Beleg anhängen'); S = Store.state; go(`#/steuer-edit/${t.id}`);
     }
+    else if (a === 'applyRules') {
+      const now = Date.now(); let n = 0;
+      for (const m of Store.state.money) {
+        if (m.xfer && /^Umbuchung/.test(m.category || '')) continue;
+        const s = suggestCategory({ name: m.name || m.note || '', purpose: m.purpose || '', text: '', amountCents: m.amountCents }, Store.state.rules, Store.state.contracts);
+        if (s.category && s.category !== m.category && (s.why || /^Sonstig/.test(m.category || ''))) { m.category = s.category; if (/^Umbuchung/.test(s.category)) m.xfer = true; m.u = now; n++; }
+      }
+      Store.changed(); S = Store.state; toast(`${n} Buchungen neu einsortiert`); route();
+    }
+    else if (a === 'driveTax') {
+      if (Store.demo || !Store.B?.token) { toast('Bitte zuerst oben auf „Verbinden“ tippen', true); return; }
+      b.disabled = true; toast('Lege Belege in Google Drive an …');
+      const n = await taxToDrive(Number(b.dataset.year)); b.disabled = false;
+      toast(`${n} Belege im Drive-Ordner „Steuer ${b.dataset.year}“ ✅`);
+    }
     else if (a === 'impbank' && importDraft) { importDraft.account = b.dataset.v; const keep = window.scrollY; route(); window.scrollTo(0, keep); }
     else if (a === 'mselAll') { document.querySelectorAll('[data-msel]').forEach(x => { x.checked = true; }); }
     else if (a === 'mselDel') {
@@ -1111,3 +1127,43 @@ Store.onStatus = () => { const el = document.querySelector('header .sync'); if (
     screen(`<p class="warn">${esc(err.message)}</p><button class="btn primary" data-act="reload">Neu laden</button>`);
   }
 })();
+
+/* ---------- Steuer-Belege farbig nach Google Drive ---------- */
+const TAX_COLORS = { kinderbetreuung: '#7c3aed', vorsorge: '#0891b2', spenden: '#db2777', wk_fahrt: '#2563eb', wk_homeoffice: '#16a34a', wk_arbeitsmittel: '#ea580c', wk_sonst: '#0d9488', wk_fortbildung: '#4f46e5', haushalt: '#ca8a04', krankheit: '#dc2626', nachweis: '#64748b', sonstiges: '#64748b' };
+function taxHtml(title, body) {
+  return `<!DOCTYPE html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>
+body{font:14px/1.45 system-ui,Segoe UI,Arial;max-width:920px;margin:24px auto;padding:0 16px;color:#1f2937;background:#f8fafc}
+h1{font-size:22px;margin:0 0 4px}.sub{color:#64748b;margin:0 0 18px}
+.card{background:#fff;border-radius:12px;box-shadow:0 1px 3px #0001;margin:14px 0;overflow:hidden;border-left:8px solid var(--c)}
+.head{background:var(--c);color:#fff;padding:10px 14px;display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.head b{font-size:16px}.head span{font-size:18px;font-weight:700;white-space:nowrap}
+.tag{display:inline-block;background:color-mix(in srgb,var(--c) 15%,#fff);color:var(--c);border-radius:99px;padding:2px 10px;font-size:12px;font-weight:600;margin:10px 14px 0}
+.note{padding:8px 14px;white-space:pre-wrap}
+table{border-collapse:collapse;width:100%}td,th{padding:7px 14px;text-align:left;border-top:1px solid #eef2f7}
+th{background:#f1f5f9;font-size:12px;color:#475569;text-transform:uppercase}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--c) 5%,#fff)}
+.amt{text-align:right;font-weight:600;color:#b91c1c;white-space:nowrap}
+.sum td{font-weight:700;background:color-mix(in srgb,var(--c) 14%,#fff)!important}
+.ov td:first-child{border-left:6px solid var(--c)}
+.foot{color:#94a3b8;font-size:12px;margin-top:24px}@media print{body{background:#fff}.card{break-inside:avoid}}
+</style><body>${body}<p class="foot">Erstellt mit „Mein Leben“ am ${new Date().toLocaleDateString('de-DE')} · Keine Steuerberatung – bitte in ELSTER selbst prüfen.</p></body></html>`;
+}
+function taxCard(t) {
+  const c = TAX_COLORS[t.category] || '#64748b', cat = TAX_CATS[t.category] || [t.category, ''];
+  const [text, list] = (t.notes || '').split(/\n\s*\n(?=(?:Aus Kontoauszügen|Jan–Sep|Okt–Dez))/);
+  const rows = (t.notes || '').split('\n').map(l => l.match(/^(\d{4}-\d{2}-\d{2})\s+([\d.,]+) €\s+(.*?)(?:\s+\[(.*)\])?$/)).filter(Boolean);
+  const tbl = rows.length ? `<table><tr><th>Datum</th><th>Empfänger / Zweck</th><th>Konto</th><th style="text-align:right">Betrag</th></tr>${rows.map(r => `<tr><td>${fd(r[1])}</td><td>${esc(r[3])}</td><td>${esc(r[4] || '')}</td><td class="amt">${esc(r[2])} €</td></tr>`).join('')}<tr class="sum"><td colspan="3">Summe (${rows.length} Buchungen)</td><td class="amt">${eur(t.amountCents)}</td></tr></table>` : '';
+  const plain = (t.notes || '').split('\n').filter(l => !/^\d{4}-\d{2}-\d{2}\s/.test(l)).join('\n').trim();
+  return `<div class="card" style="--c:${c}"><div class="head"><b>${esc(t.title)}</b><span>${t.amountCents ? eur(t.amountCents) : 'offen'}</span></div><span class="tag">${esc(cat[0])} · ${esc(cat[1])}</span><div class="note">${esc(plain)}</div>${tbl}</div>`;
+}
+async function taxToDrive(year) {
+  const B = Store.B, items = S.tax.filter(t => t.year === year).sort((a, b) => (a.category || '').localeCompare(b.category || ''));
+  const folder = await B.folder(`Steuer ${year}`), sub = await B.folder('Belege', folder);
+  const put = async (name, parent, html) => { const f = await B.find(name, parent); const bytes = new TextEncoder().encode(html); return f ? B.update(f.id, bytes) : B.create(name, parent, bytes, 'text/html'); };
+  const total = items.reduce((s, t) => s + (t.amountCents || 0), 0);
+  const ov = `<h1>Steuer ${year} – Übersicht</h1><p class="sub">${items.length} Posten · Summe der Beträge ${eur(total)}</p><table class="card" style="--c:#334155">${items.map(t => `<tr class="ov" style="--c:${TAX_COLORS[t.category] || '#64748b'}"><td>${esc(TAX_CATS[t.category]?.[0] || t.category)}</td><td>${esc(t.title)}</td><td class="amt">${t.amountCents ? eur(t.amountCents) : 'offen'}</td></tr>`).join('')}</table>` + items.map(taxCard).join('');
+  await put(`Steuer ${year} – Übersicht.html`, folder, taxHtml(`Steuer ${year}`, ov));
+  let n = 0;
+  for (const t of items) { await put(`${String(++n).padStart(2, '0')} ${t.title.replace(/[^\p{L}\p{N} .,()+&-]/gu, '').slice(0, 70)}.html`, sub, taxHtml(t.title, taxCard(t))); }
+  return n;
+}

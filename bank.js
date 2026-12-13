@@ -221,7 +221,7 @@ const KEYWORDS = [
   ['Online-Shopping', /temu|ebay|amazon|cnfans|hood media|otto\.de|zalando|shein|aliexpress|hermes|deutsche post|\bdhl\b|mms e-commerce|kaufland-marktplatz/i, -1],
   ['Kredit & Raten', /ratepay|riverty|klarna|intrum|coeo|inkasso|creditreform|anyfin|ep bank/i, -1],
   ['Freizeit', /lotto|sala giochi|24 play|cinemaxx|kino|stadtbibliothek|cotton ?candy|spielhalle|bowling|freizeitpark|therme/i, -1],
-  ['Kita & Schule', /kitafino|kinderzentren|kita|kindergarten|kigaroo|kitea/i, -1],
+  ['Kita & Schule', /kitafino|rotes kreuz kv|brk kv|kinderzentren|kita|kindergarten|kigaroo|kitea/i, -1],
   ['Gesundheit', /logop(ä|ae)die|apotheke|phcie|pharmacie|zahnarzt|praxis|klinik|physio/i, -1],
   ['Urlaub', /hotel|scandic|duty free|bytetravel|intair|newrest|booking\.com|airbnb|ryanair|lufthansa|tunisair|eurowings|condor/i, -1],
   ['Kleidung', /siemes|schuh|nkd|\bc&a\b|h&m|primark|deichmann|kik\b|tk ?maxx/i, -1],
@@ -295,6 +295,9 @@ function suggestCategory(r, rules, contracts) {
  * Hinweis: nur Vorschläge – ob und in welcher Höhe etwas absetzbar ist, entscheidet das Finanzamt.
  */
 const TAX_KEYWORDS = [
+  ['kinderbetreuung', /rotes kreuz kv|brk kv|kitea|kinderzentren|kigaroo|\b(kita|kindertagesstaette|kindertagesstätte|kindergarten|krippe|hort|tagesmutter|tagesvater|kinderbetreuung|ogs|mittagsbetreuung)\b/i],
+  ['spenden', /zeffy|islamisches zentrum/i],
+  ['vorsorge', /n(ü|ue)rnberger kranken|privathaftpflicht/i],
   ['spenden', /spende|donation|\b(unicef|caritas|diakonie|drk|rotes kreuz|aerzte ohne grenzen|ärzte ohne grenzen|misereor|brot fuer die welt|brot für die welt|welthungerhilfe|sos[- ]kinderdorf|greenpeace|wwf|nabu|amnesty|islamic relief|moschee|kirchengemeinde)\b/i],
   ['wk_sonst', /\b(gewerkschaft|ver\.?di|ig metall|igbce|gew|dbb|kontofuehrung|kontoführung|kontofuehrungsentgelt)\b/i],
   ['kinderbetreuung', /\b(kita|kindertagesstaette|kindertagesstätte|kindergarten|krippe|hort|tagesmutter|tagesvater|kinderbetreuung|ogs|mittagsbetreuung)\b/i],
@@ -306,6 +309,7 @@ const TAX_KEYWORDS = [
 ];
 function suggestTax(r, contracts) {
   if (r.amountCents >= 0) return null;
+  if (/kitafino|^umbuchung/i.test(`${r.name} ${r.category || ''}`)) return null;
   const hay = `${r.name} ${r.purpose} ${r.text || ''}`;
   for (const [key, re] of TAX_KEYWORDS) if (re.test(hay)) return key;
   const lower = nk(hay);
