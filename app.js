@@ -453,7 +453,9 @@ function vMoney(_, q) {
     ${f !== 'ein' && f !== 'um' ? breakdown(inAcc.filter(x => x.amountCents < 0), 'Ausgaben nach Kategorie', 'out') : ''}
     <section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2><span>${k ? `<a class="btn small" href="${link({ k: '' })}">alle</a> ` : ''}<a class="btn small" href="${link(sel ? { sel: '' } : { sel: '1' })}">${sel ? 'Fertig' : '🗑️ Auswählen'}</a></span></div>
       <form data-msearch class="search"><input name="q" type="search" placeholder="Suchen (Name, Zweck, Kategorie)" value="${esc(q.get('q') || '')}"></form>
-      ${sel ? `<div class="row"><button class="btn small" data-act="mselAll">Alle angezeigten wählen</button><button class="btn small danger" data-act="mselDel">Ausgewählte löschen</button></div>` : ''}
+      ${sel ? `<div class="row"><button class="btn small" data-act="mselAll">Alle angezeigten wählen</button><button class="btn small danger" data-act="mselDel">Ausgewählte löschen</button></div>
+      <div class="row"><select data-mselcat><optgroup label="Ausgaben">${MONEY_OUT.map(c => `<option>${esc(c)}</option>`).join('')}</optgroup><optgroup label="Einnahmen">${MONEY_IN.map(c => `<option>${esc(c)}</option>`).join('')}</optgroup></select><button class="btn small primary" data-act="mselCat">Kategorie setzen</button></div>
+      <label class="small"><input type="checkbox" data-mselrule checked> als Regel merken (gleiche Namen künftig automatisch)</label>` : ''}
       ${shown.length ? `<ul class="list">${shown.slice(0, 400).map(rowHtml).join('')}</ul>${shown.length > 400 ? '<p class="muted small">Nur die neuesten 400 angezeigt – Monat oder Kategorie wählen.</p>' : ''}` : '<p class="muted">Keine Buchungen.</p>'}</section>
     ${(() => { const ks = S.docs.filter(d => d.kind === 'kontoauszug' && (!acc || d.acct === acc)); return ks.length ? `<details class="card"><summary>📂 Kontoauszüge${acc ? ' ' + esc(acc) : ''} (${ks.length})</summary><ul class="list">${ks.map(d => docRow(d)).join('')}</ul><p class="muted small">Die Original-Auszüge – kommen mit ins ZIP für ELSTER.</p></details>` : ''; })()}`,
   };
@@ -1101,6 +1103,15 @@ document.addEventListener('click', async e => {
       toast(`${n} Belege im Drive-Ordner „Steuer ${b.dataset.year}“ ✅`);
     }
     else if (a === 'impbank' && importDraft) { importDraft.account = b.dataset.v; const keep = window.scrollY; route(); window.scrollTo(0, keep); }
+    else if (a === 'mselCat') {
+      const ids = [...document.querySelectorAll('[data-msel]:checked')].map(x => x.dataset.msel);
+      const cat = document.querySelector('[data-mselcat]').value, learn = document.querySelector('[data-mselrule]')?.checked;
+      if (!ids.length) return toast('Nichts ausgewählt', true);
+      const now = Date.now(), names = new Set();
+      for (const id of ids) { const m = Store.state.money.find(x => x.id === id); if (!m) continue; m.category = cat; m.xfer = /^Umbuchung/.test(cat) || undefined; m.u = now; if (m.name) names.add(m.name.replace(/\s*\(PayPal\)$/, '')); }
+      if (learn) for (const n of names) upsertRule(n, cat);
+      Store.changed(); S = Store.state; toast(`${ids.length} Buchungen → ${cat}`); route();
+    }
     else if (a === 'mselAll') { document.querySelectorAll('[data-msel]').forEach(x => { x.checked = true; }); }
     else if (a === 'mselDel') {
       const ids = [...document.querySelectorAll('[data-msel]:checked')].map(x => x.dataset.msel);
