@@ -1,0 +1,902 @@
+'use strict';
+/* Mein Leben – Oberfläche (ohne Frameworks) */
+const app = document.getElementById('app');
+let S = null;            // aktuelle Daten (Store.state)
+let lastHash = null;
+
+/* ---------- Konstanten ---------- */
+const CONTRACT_CATS = { versicherung: 'Versicherung', vertrag: 'Vertrag / Abo', bank: 'Bank / Kredit', wohnen: 'Wohnen', sonstiges: 'Sonstiges' };
+const INTERVALS = { monatlich: ['monatlich', 1], vierteljaehrlich: ['vierteljährlich', 3], halbjaehrlich: ['halbjährlich', 6], jaehrlich: ['jährlich', 12] };
+const CLAIM_STATUS = { offen: 'offen', bearbeitung: 'in Bearbeitung', abgelehnt: 'abgelehnt', erledigt: 'erledigt' };
+const MONEY_OUT = ['Wohnen', 'Lebensmittel', 'Auto & Mobilität', 'Versicherungen', 'Kind', 'Gesundheit', 'Handy & Internet', 'Kleidung', 'Freizeit', 'Urlaub', 'Sparen', 'Bargeld', 'Sonstiges'];
+const MONEY_IN = ['Gehalt', 'Kindergeld', 'Erstattung', 'Sonstige Einnahme'];
+const TAX_CATS = {
+  wk_arbeitsmittel: ['Arbeitsmittel (Laptop, Fachliteratur …)', 'Anlage N – Werbungskosten'],
+  wk_fahrt: ['Fahrtkosten / Dienstreisen', 'Anlage N – Werbungskosten'],
+  wk_fortbildung: ['Fortbildung', 'Anlage N – Werbungskosten'],
+  wk_homeoffice: ['Homeoffice', 'Anlage N – Werbungskosten'],
+  wk_sonst: ['Sonstige Werbungskosten', 'Anlage N – Werbungskosten'],
+  vorsorge: ['Versicherungen / Vorsorge', 'Anlage Vorsorgeaufwand'],
+  spenden: ['Spenden & Mitgliedsbeiträge', 'Anlage Sonderausgaben'],
+  kinderbetreuung: ['Kinderbetreuung (Kita …)', 'Anlage Kind'],
+  haushalt: ['Haushaltsnahe Dienste / Handwerker', 'Anlage Haushaltsnahe Aufwendungen'],
+  krankheit: ['Krankheitskosten', 'Anlage Außergewöhnliche Belastungen'],
+  nachweis: ['Nachweise (Lohnsteuerbescheinigung …)', 'Hauptvordruck / Anlage N'],
+  sonstiges: ['Sonstiges', '–'],
+};
+const TABS = [
+  ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'], ['fristen', '⏰', 'Fristen'],
+  ['geld', '💶', 'Geld'], ['steuer', '🧾', 'Steuer'], ['dokumente', '📁', 'Dokumente'],
+];
+
+/* ---------- Hilfen ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const EUR = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
+const eur = c => EUR.format((c || 0) / 100);
+const fd = d => d ? d.split('-').reverse().join('.') : '–';
+const pad = n => String(n).padStart(2, '0');
+const ds = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => ds(new Date());
+const addDays = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return ds(d); };
+function addMonths(s, n) {
+  const [y, m, d] = s.split('-').map(Number);
+  const t = new Date(y, m - 1 + n, 1, 12);
+  t.setDate(Math.min(d, new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate()));
+  return ds(t);
+}
+function nextNotice(c) {
+  if (!c.renewalDate) return null;
+  let r = c.renewalDate; const t = today();
+  for (let i = 0; i < 200; i++) { const d = addMonths(r, -(c.noticeMonths || 0)); if (d >= t) return d; r = addMonths(r, 12); }
+  return null;
+}
+const monthly = c => Math.round((c.premiumCents || 0) / (INTERVALS[c.interval]?.[1] || 1));
+function parseEuro(v) {
+  let s = String(v ?? '').trim().replace(/[€\s]/g, '');
+  if (!s) return 0;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.round(n * 100) : NaN;
+}
+const euroInput = c => c ? (Math.abs(c) / 100).toFixed(2).replace('.', ',') : '';
+const size = b => b > 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
+const days = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5);
+function relDay(d) {
+  const n = days(today(), d);
+  if (n === 0) return 'heute';
+  if (n === 1) return 'morgen';
+  if (n < 0) return `seit ${-n} Tag${n === -1 ? '' : 'en'} überfällig`;
+  return `in ${n} Tagen`;
+}
+const byId = (col, id) => S[col].find(x => x.id === id);
+const opts = (map, sel) => Object.entries(map).map(([k, v]) => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(Array.isArray(v) ? v[0] : v)}</option>`).join('');
+
+function toast(msg, err) {
+  document.querySelectorAll('.toast').forEach(x => x.remove());
+  const t = document.createElement('div');
+  t.className = 'toast' + (err ? ' err' : '');
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), err ? 5000 : 2200);
+}
+
+function reload() { S = Store.state; route(); }
+function go(h) { if (location.hash === h) route(); else location.hash = h; }
+
+/* ---------- Formulare ---------- */
+function field(f, v) {
+  const n = `name="${f.k}"`;
+  const req = f.req ? 'required' : '';
+  let input;
+  switch (f.t) {
+    case 'money': input = `<input ${n} inputmode="decimal" placeholder="0,00" value="${esc(euroInput(v))}" autocomplete="off">`; break;
+    case 'number': input = `<input ${n} type="number" inputmode="numeric" min="0" value="${v ?? ''}">`; break;
+    case 'date': input = `<input ${n} type="date" value="${esc(v || '')}" ${req}>`; break;
+    case 'select': input = `<select ${n}>${f.o(v)}</select>`; break;
+    case 'area': input = `<textarea ${n} rows="3">${esc(v || '')}</textarea>`; break;
+    case 'check': return `<label class="check"><input ${n} type="checkbox" ${v ? 'checked' : ''}> ${esc(f.label)}</label>`;
+    default: input = `<input ${n} value="${esc(v || '')}" ${req} ${f.im ? `inputmode="${f.im}"` : ''} ${f.ph ? `placeholder="${esc(f.ph)}"` : ''} autocomplete="off">`;
+  }
+  return `<label class="field"><span>${esc(f.label)}${f.req ? ' *' : ''}</span>${input}</label>`;
+}
+function readForm(form, spec) {
+  const data = new FormData(form), o = {};
+  for (const f of spec) {
+    const v = data.get(f.k);
+    if (f.t === 'money') { const c = parseEuro(v); if (Number.isNaN(c)) throw new Error(`${f.label}: ungültiger Betrag`); o[f.k] = c; }
+    else if (f.t === 'number') o[f.k] = v === '' || v === null ? null : Number(v);
+    else if (f.t === 'check') o[f.k] = v === 'on';
+    else o[f.k] = v ?? '';
+  }
+  return o;
+}
+const SPECS = {
+  contracts: () => [
+    { k: 'name', label: 'Name', req: true, ph: 'z. B. Privathaftpflicht' },
+    { k: 'company', label: 'Anbieter', ph: 'z. B. MVK' },
+    { k: 'category', label: 'Art', t: 'select', o: v => opts(CONTRACT_CATS, v || 'versicherung') },
+    { k: 'policyNumber', label: 'Vertrags- / Policennummer' },
+    { k: 'premiumCents', label: 'Beitrag (€)', t: 'money' },
+    { k: 'interval', label: 'Zahlweise', t: 'select', o: v => opts(INTERVALS, v || 'monatlich') },
+    { k: 'renewalDate', label: 'Ablauf / Verlängerung am', t: 'date' },
+    { k: 'noticeMonths', label: 'Kündigungsfrist (Monate vorher)', t: 'number' },
+    { k: 'phone', label: 'Telefon', im: 'tel' },
+    { k: 'email', label: 'E-Mail', im: 'email' },
+    { k: 'notes', label: 'Notizen', t: 'area' },
+  ],
+  claims: () => [
+    { k: 'title', label: 'Was ist passiert?', req: true, ph: 'z. B. Wasserschaden Gäste-WC' },
+    { k: 'claimNumber', label: 'Schadennummer' },
+    { k: 'contractId', label: 'Versicherung', t: 'select', o: v => `<option value="">– keine –</option>` + S.contracts.map(c => `<option value="${c.id}" ${c.id === v ? 'selected' : ''}>${esc(c.name)}${c.company ? ' (' + esc(c.company) + ')' : ''}</option>`).join('') },
+    { k: 'date', label: 'Datum des Schadens', t: 'date' },
+    { k: 'status', label: 'Status', t: 'select', o: v => opts(CLAIM_STATUS, v || 'offen') },
+    { k: 'followUp', label: 'Nachfragen am (Erinnerung)', t: 'date' },
+    { k: 'notes', label: 'Notizen / Verlauf', t: 'area' },
+  ],
+  deadlines: () => [
+    { k: 'title', label: 'Was?', req: true, ph: 'z. B. Steuererklärung abgeben' },
+    { k: 'due', label: 'Fällig am', t: 'date', req: true },
+    { k: 'remindDays', label: 'Erinnern (Tage vorher)', t: 'number' },
+    { k: 'done', label: 'Erledigt', t: 'check' },
+    { k: 'notes', label: 'Notizen', t: 'area' },
+  ],
+  money: () => [
+    { k: 'amountCents', label: 'Betrag (€)', t: 'money' },
+    { k: 'category', label: 'Kategorie', t: 'select', o: v => `<optgroup label="Ausgaben">${MONEY_OUT.map(c => `<option ${c === v ? 'selected' : ''}>${esc(c)}</option>`).join('')}</optgroup><optgroup label="Einnahmen">${MONEY_IN.map(c => `<option ${c === v ? 'selected' : ''}>${esc(c)}</option>`).join('')}</optgroup>` },
+    { k: 'date', label: 'Datum', t: 'date' },
+    { k: 'note', label: 'Notiz' },
+  ],
+  tax: () => [
+    { k: 'title', label: 'Bezeichnung', req: true, ph: 'z. B. Laptop für die Arbeit' },
+    { k: 'category', label: 'Kategorie', t: 'select', o: v => opts(TAX_CATS, v || 'wk_arbeitsmittel') },
+    { k: 'amountCents', label: 'Betrag (€)', t: 'money' },
+    { k: 'date', label: 'Datum (Rechnung / Zahlung)', t: 'date' },
+    { k: 'year', label: 'Steuerjahr', t: 'number' },
+    { k: 'notes', label: 'Notizen', t: 'area' },
+  ],
+};
+function form(col, item, back, extra = '') {
+  const isNew = !item.id;
+  return `<form class="card form" data-form="${col}" data-id="${item.id || ''}" data-back="${esc(back)}">
+    ${SPECS[col]().map(f => field(f, item[f.k])).join('')}
+    ${extra}
+    <div class="row"><button class="btn primary" type="submit">Speichern</button>
+    ${isNew ? '' : `<button class="btn danger" type="button" data-act="delItem" data-col="${col}" data-id="${item.id}" data-back="${esc(back)}">Löschen</button>`}</div>
+  </form>`;
+}
+
+/* ---------- Dokumente ---------- */
+const docIcon = m => m === 'application/pdf' ? '📄' : (m || '').startsWith('image/') ? '🖼️' : '📎';
+function docRow(d, showLink) {
+  let link = '';
+  if (showLink) {
+    const c = d.contractId && byId('contracts', d.contractId), cl = d.claimId && byId('claims', d.claimId), t = d.taxId && byId('tax', d.taxId);
+    link = c ? ` · ${esc(c.name)}` : cl ? ` · Schaden: ${esc(cl.title)}` : t ? ` · Steuer ${t.year}: ${esc(t.title)}` : '';
+  }
+  return `<li class="doc"><a href="#" data-act="openDoc" data-id="${d.id}"><span>${docIcon(d.mime)}</span><span><b>${esc(d.title)}</b><small>${fd(d.added)} · ${size(d.size)}${link}${d.driveId ? '' : ' · ⏳ noch nicht hochgeladen'}</small></span></a>
+    <button class="icon" data-act="delDoc" data-id="${d.id}" aria-label="Löschen">🗑️</button></li>`;
+}
+function uploadButtons(params) {
+  const p = esc(new URLSearchParams(params).toString());
+  return `<div class="row">
+    <label class="btn">📷 Foto aufnehmen<input class="vh" type="file" accept="image/*" capture="environment" data-upload="${p}"></label>
+    <label class="btn">📄 Datei / PDF<input class="vh" type="file" accept="image/*,application/pdf" multiple data-upload="${p}"></label>
+  </div>`;
+}
+function docsSection(params, list) {
+  return `<section class="card"><h2>Dokumente</h2>
+    ${list.length ? `<ul class="list">${list.map(d => docRow(d)).join('')}</ul>` : '<p class="muted">Noch keine Dokumente.</p>'}
+    ${uploadButtons(params)}</section>`;
+}
+async function shrink(file) {
+  if (!/^image\/(jpeg|png|heic|heif|webp)$/i.test(file.type)) return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+    if (scale === 1 && file.type === 'image/jpeg' && file.size < 3e6) return file;
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    return blob || file;
+  } catch { return file; }
+}
+async function uploadFiles(files, params) {
+  let n = 0;
+  for (const file of files) {
+    toast(`Lade hoch: ${file.name || 'Foto'} …`);
+    const blob = await shrink(file);
+    let name = file.name || `Foto-${today()}.jpg`;
+    if (blob !== file) name = name.replace(/\.[^.]+$/, '') + '.jpg';
+    if (blob.size > 30e6) throw new Error(`${name}: Datei zu groß (max. 30 MB)`);
+    await Store.addDoc(await blob.arrayBuffer(), name, blob.type || file.type || 'application/octet-stream', Object.fromEntries(new URLSearchParams(params)));
+    n++;
+  }
+  if (n) toast(n === 1 ? 'Dokument gespeichert' : `${n} Dokumente gespeichert`);
+}
+
+/* ---------- Ansichten ---------- */
+function vHome() {
+  const t = today(), due = [];
+  for (const d of S.deadlines) if (!d.done && d.due && d.due <= addDays(t, 30)) due.push([d.due, d.title, `#/frist-edit/${d.id}`]);
+  for (const c of S.contracts) { const n = nextNotice(c); if (n && n <= addDays(t, 60)) due.push([n, `Kündigungsfrist: ${c.name}`, `#/vertrag/${c.id}`]); }
+  for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp && c.followUp <= addDays(t, 14)) due.push([c.followUp, `Schaden nachfragen: ${c.title}`, `#/schaden-edit/${c.id}`]);
+  due.sort((a, b) => a[0].localeCompare(b[0]));
+  const open = S.claims.filter(c => c.status !== 'erledigt');
+  const ym = t.slice(0, 7);
+  const month = S.money.filter(m => (m.date || '').startsWith(ym));
+  const inc = month.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0);
+  const out = month.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
+  const fix = S.contracts.reduce((s, c) => s + monthly(c), 0);
+  const y = new Date().getFullYear();
+  const tax = S.tax.filter(x => x.year === y);
+  return {
+    title: 'Übersicht', actions: `<a class="icon" href="#/einstellungen" aria-label="Einstellungen">⚙️</a>`,
+    body: `<nav class="tiles">
+      ${tile('#/vertraege', '🛡️', 'Verträge', `${S.contracts.length} · ${eur(fix)}/Mon.`)}
+      ${tile('#/vertraege', '🚨', 'Schäden', open.length ? `${open.length} offen` : 'keine offenen')}
+      ${tile('#/fristen', '⏰', 'Fristen', `${S.deadlines.filter(d => !d.done).length} offen`)}
+      ${tile('#/geld', '💶', 'Geld', `${inc - out >= 0 ? '+' : ''}${eur(inc - out)}`)}
+      ${tile('#/steuer', '🧾', `Steuer ${y}`, `${tax.length} Einträge`)}
+      ${tile('#/dokumente', '📁', 'Dokumente', `${S.docs.length} Dateien`)}
+    </nav>
+    <section class="card"><h2>Bald fällig</h2>
+      ${due.length ? `<ul class="list">${due.map(([d, txt, h]) => `<li><a href="${h}"><span class="date ${d < t ? 'late' : ''}">${fd(d)}</span><span><b>${esc(txt)}</b><small>${relDay(d)}</small></span></a></li>`).join('')}</ul>` : '<p class="muted">Nichts in den nächsten 30 Tagen. 👍</p>'}
+    </section>
+    <section class="card"><h2>Offene Schäden</h2>
+      ${open.length ? `<ul class="list">${open.map(claimRow).join('')}</ul>` : '<p class="muted">Keine offenen Schäden.</p>'}
+    </section>
+    <section class="card grid2">
+      <a href="#/geld"><small>Einnahmen ${esc(monthName(ym))}</small><b class="pos">${eur(inc)}</b></a>
+      <a href="#/geld"><small>Ausgaben ${esc(monthName(ym))}</small><b class="neg">${eur(out)}</b></a>
+      <a href="#/vertraege"><small>Feste Kosten (Verträge)</small><b>${eur(fix)} / Monat</b></a>
+      <a href="#/steuer"><small>Steuer ${y}</small><b>${tax.length} Belege · ${eur(tax.reduce((s, x) => s + x.amountCents, 0))}</b></a>
+    </section>
+    <div class="row quick">
+      <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Steuerbeleg</a>
+      <a class="btn" href="#/geld-edit/neu">➕ Ausgabe</a>
+      <a class="btn" href="#/frist-edit/neu">⏰ Frist</a>
+    </div>`,
+  };
+}
+const tile = (href, icon, label, sub) => `<a class="tile" href="${href}"><span>${icon}</span><b>${esc(label)}</b><small>${esc(sub)}</small></a>`;
+function claimRow(c) {
+  const k = c.contractId && byId('contracts', c.contractId);
+  const nDocs = S.docs.filter(d => d.claimId === c.id).length;
+  return `<li><a href="#/schaden-edit/${c.id}"><span class="badge s-${c.status}">${esc(CLAIM_STATUS[c.status] || c.status)}</span>
+    <span><b>${esc(c.title)}</b><small>${c.claimNumber ? 'Nr. ' + esc(c.claimNumber) + ' · ' : ''}${k ? esc(k.company || k.name) + ' · ' : ''}${fd(c.date)}${nDocs ? ` · ${nDocs} Dok.` : ''}</small></span></a></li>`;
+}
+function monthName(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+}
+
+function vContracts() {
+  const groups = {};
+  for (const c of S.contracts) (groups[c.category] ||= []).push(c);
+  const open = S.claims.filter(c => c.status !== 'erledigt');
+  const done = S.claims.filter(c => c.status === 'erledigt');
+  return {
+    title: 'Verträge & Schäden', fab: '#/vertrag-edit/neu',
+    body: `
+    <section class="card"><div class="split"><span>Feste Kosten</span><b>${eur(S.contracts.reduce((s, c) => s + monthly(c), 0))} / Monat</b></div></section>
+    ${Object.keys(CONTRACT_CATS).filter(k => groups[k]).map(k => `<section class="card"><h2>${CONTRACT_CATS[k]}</h2><ul class="list">${groups[k].map(c => `
+      <li><a href="#/vertrag/${c.id}"><span><b>${esc(c.name)}</b><small>${esc(c.company)}${c.policyNumber ? ' · ' + esc(c.policyNumber) : ''}</small></span><span class="amt">${c.premiumCents ? eur(c.premiumCents) + '<small>' + INTERVALS[c.interval]?.[0] + '</small>' : ''}</span></a></li>`).join('')}</ul></section>`).join('')}
+    ${S.contracts.length ? '' : '<section class="card"><p class="muted">Noch keine Verträge. Tippe auf ＋, um deine erste Versicherung einzutragen.</p></section>'}
+    <section class="card"><div class="split"><h2>Schäden</h2><a class="btn small" href="#/schaden-edit/neu">＋ Schaden</a></div>
+      ${open.length ? `<ul class="list">${open.map(claimRow).join('')}</ul>` : '<p class="muted">Keine offenen Schäden.</p>'}
+      ${done.length ? `<details><summary>Erledigt (${done.length})</summary><ul class="list">${done.map(claimRow).join('')}</ul></details>` : ''}
+    </section>`,
+  };
+}
+function vContract(id) {
+  const c = byId('contracts', id);
+  if (!c) return notFound();
+  const n = nextNotice(c);
+  const claims = S.claims.filter(x => x.contractId === id);
+  const row = (l, v) => v ? `<div class="split"><span class="muted">${l}</span><span>${v}</span></div>` : '';
+  return {
+    title: c.name, back: '#/vertraege', actions: `<a class="icon" href="#/vertrag-edit/${id}" aria-label="Bearbeiten">✏️</a>`,
+    body: `<section class="card info">
+      ${row('Anbieter', esc(c.company))}${row('Art', esc(CONTRACT_CATS[c.category]))}${row('Nummer', esc(c.policyNumber))}
+      ${row('Beitrag', c.premiumCents ? `${eur(c.premiumCents)} ${INTERVALS[c.interval]?.[0] || ''}` : '')}
+      ${row('Pro Monat', c.premiumCents ? eur(monthly(c)) : '')}
+      ${row('Ablauf / Verlängerung', c.renewalDate ? fd(c.renewalDate) : '')}
+      ${row('Kündigen bis', n ? `<b>${fd(n)}</b> (${relDay(n)})` : '')}
+      ${row('Telefon', c.phone ? `<a href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">${esc(c.phone)}</a>` : '')}
+      ${row('E-Mail', c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '')}
+      ${c.notes ? `<p class="notes">${esc(c.notes)}</p>` : ''}
+    </section>
+    <section class="card"><div class="split"><h2>Schäden</h2><a class="btn small" href="#/schaden-edit/neu?vertrag=${id}">＋ Schaden</a></div>
+      ${claims.length ? `<ul class="list">${claims.map(claimRow).join('')}</ul>` : '<p class="muted">Keine Schäden.</p>'}</section>
+    ${docsSection({ contractId: id }, S.docs.filter(d => d.contractId === id))}`,
+  };
+}
+function vContractEdit(id) {
+  const c = id === 'neu' ? { category: 'versicherung', interval: 'monatlich' } : byId('contracts', id);
+  if (!c) return notFound();
+  return { title: c.id ? 'Vertrag bearbeiten' : 'Neuer Vertrag', back: c.id ? `#/vertrag/${c.id}` : '#/vertraege', body: form('contracts', c, c.id ? `#/vertrag/${c.id}` : '#/vertraege') };
+}
+function vClaimEdit(id, q) {
+  const c = id === 'neu' ? { status: 'offen', date: today(), contractId: q.get('vertrag') || '' } : byId('claims', id);
+  if (!c) return notFound();
+  const back = c.contractId ? `#/vertrag/${c.contractId}` : '#/vertraege';
+  return {
+    title: c.id ? 'Schaden' : 'Neuer Schaden', back,
+    body: form('claims', c, back) + (c.id ? docsSection({ claimId: c.id }, S.docs.filter(d => d.claimId === c.id)) : '<p class="muted pad">Fotos und Schreiben kannst du nach dem Speichern hinzufügen.</p>'),
+  };
+}
+
+function vDeadlines() {
+  const t = today();
+  const open = S.deadlines.filter(d => !d.done).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
+  const done = S.deadlines.filter(d => d.done).sort((a, b) => (b.due || '').localeCompare(a.due || ''));
+  const row = d => `<li class="check-row"><input type="checkbox" data-act="toggleDeadline" data-id="${d.id}" ${d.done ? 'checked' : ''} aria-label="erledigt">
+    <a href="#/frist-edit/${d.id}"><span><b>${esc(d.title)}</b><small class="${!d.done && d.due < t ? 'late' : ''}">${fd(d.due)}${d.done ? '' : ' · ' + relDay(d.due)}</small></span></a></li>`;
+  const notices = S.contracts.map(c => [nextNotice(c), c]).filter(x => x[0]).sort((a, b) => a[0].localeCompare(b[0]));
+  return {
+    title: 'Fristen', fab: '#/frist-edit/neu',
+    body: `<section class="card"><h2>Offen</h2>${open.length ? `<ul class="list">${open.map(row).join('')}</ul>` : '<p class="muted">Keine offenen Fristen.</p>'}</section>
+    ${notices.length ? `<section class="card"><h2>Kündigungsfristen</h2><ul class="list">${notices.map(([n, c]) => `<li><a href="#/vertrag/${c.id}"><span class="date">${fd(n)}</span><span><b>${esc(c.name)}</b><small>${relDay(n)}</small></span></a></li>`).join('')}</ul></section>` : ''}
+    ${done.length ? `<section class="card"><details><summary>Erledigt (${done.length})</summary><ul class="list">${done.map(row).join('')}</ul></details></section>` : ''}
+    <p class="muted pad">Tipp: Unter ⚙️ Einstellungen kannst du alle Fristen als Kalenderdatei exportieren – dann erinnert dich dein Handy.</p>`,
+  };
+}
+function vDeadlineEdit(id) {
+  const d = id === 'neu' ? { due: addDays(today(), 7), remindDays: 7 } : byId('deadlines', id);
+  if (!d) return notFound();
+  return { title: d.id ? 'Frist bearbeiten' : 'Neue Frist', back: '#/fristen', body: form('deadlines', d, '#/fristen') };
+}
+
+function vMoney(_, q) {
+  const ym = q.get('m') || today().slice(0, 7);
+  const f = q.get('f') || 'alle';
+  const [y, m] = ym.split('-').map(Number);
+  const shift = n => { const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+  const month = S.money.filter(x => (x.date || '').startsWith(ym)).sort((a, b) => b.date.localeCompare(a.date) || (b.u || 0) - (a.u || 0));
+  const inc = month.filter(x => x.amountCents > 0).reduce((s, x) => s + x.amountCents, 0);
+  const out = month.filter(x => x.amountCents < 0).reduce((s, x) => s - x.amountCents, 0);
+  const list = month.filter(x => f === 'alle' || (f === 'ein' ? x.amountCents > 0 : x.amountCents < 0));
+  const breakdown = (rows, title, cls) => {
+    const cats = {};
+    for (const x of rows) cats[x.category] = (cats[x.category] || 0) + Math.abs(x.amountCents);
+    const top = Object.entries(cats).sort((a, b) => b[1] - a[1]);
+    if (!top.length) return '';
+    const max = top[0][1];
+    return `<section class="card"><h2>${title}</h2>${top.map(([c, v]) => `<a class="bar ${cls}" href="#/geld?m=${ym}&f=${cls === 'in' ? 'ein' : 'aus'}&k=${encodeURIComponent(c)}"><div class="split"><span>${esc(c)}</span><span>${eur(v)}</span></div><i style="width:${Math.max(2, Math.round(v / max * 100))}%"></i></a>`).join('')}</section>`;
+  };
+  const k = q.get('k');
+  const shown = k ? list.filter(x => x.category === k) : list;
+  const chip = (val, label) => `<a class="chip ${f === val ? 'on' : ''}" href="#/geld?m=${ym}&f=${val}">${label}</a>`;
+  const rowHtml = x => `<li><a href="#/geld-edit/${x.id}"><span class="date">${fd(x.date).slice(0, 6)}</span><span><b>${esc(x.name || x.category)}</b><small>${x.name ? esc(x.category) + (x.purpose ? ' · ' + esc(x.purpose.slice(0, 50)) : '') : esc(x.note)}</small></span><span class="amt ${x.amountCents < 0 ? 'neg' : 'pos'}">${eur(x.amountCents)}</span></a></li>`;
+  return {
+    title: 'Geld', fab: `#/geld-edit/neu?m=${ym}`,
+    body: `<div class="monthnav"><a class="btn small" href="#/geld?m=${shift(-1)}&f=${f}">‹</a><b>${esc(monthName(ym))}</b><a class="btn small" href="#/geld?m=${shift(1)}&f=${f}">›</a></div>
+    <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>Übrig</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div></section>
+    <div class="row quick"><label class="btn primary">📥 CSV-Import<input class="vh" type="file" accept=".csv,.txt,text/csv,text/plain" data-bankimport></label>
+      <a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
+    <div class="chips">${chip('alle', 'Alle')}${chip('ein', '+ Einnahmen')}${chip('aus', '− Ausgaben')}</div>
+    ${f !== 'aus' ? breakdown(month.filter(x => x.amountCents > 0), 'Einnahmen nach Kategorie', 'in') : ''}
+    ${f !== 'ein' ? breakdown(month.filter(x => x.amountCents < 0), 'Ausgaben nach Kategorie', 'out') : ''}
+    <section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2>${k ? `<a class="btn small" href="#/geld?m=${ym}&f=${f}">alle zeigen</a>` : ''}</div>
+      ${shown.length ? `<ul class="list">${shown.map(rowHtml).join('')}</ul>` : '<p class="muted">Keine Buchungen.</p>'}</section>`,
+  };
+}
+function vMoneyEdit(id, q) {
+  const ym = q.get('m');
+  const x = id === 'neu' ? { date: ym && ym !== today().slice(0, 7) ? ym + '-01' : today(), category: 'Lebensmittel', amountCents: -0 } : byId('money', id);
+  if (!x) return notFound();
+  const isIn = x.amountCents > 0;
+  const back = `#/geld?m=${(x.date || today()).slice(0, 7)}`;
+  const typ = `<div class="seg"><label><input type="radio" name="typ" value="out" ${isIn ? '' : 'checked'}><span>− Ausgabe</span></label><label><input type="radio" name="typ" value="in" ${isIn ? 'checked' : ''}><span>+ Einnahme</span></label></div>`;
+  const info = x.name || x.purpose ? `<div class="card info">${x.name ? `<div class="split"><span class="muted">Name</span><span>${esc(x.name)}</span></div>` : ''}${x.purpose ? `<p class="notes">${esc(x.purpose)}</p>` : ''}<p class="muted small">Aus Kontoauszug importiert. Änderst du die Kategorie, merkt sich die App das für „${esc(x.name || '')}“.</p></div>` : '';
+  const t = x.taxId && byId('tax', x.taxId);
+  const taxBtn = !x.id || x.amountCents >= 0 ? '' : t ? `<a class="btn" href="#/steuer-edit/${t.id}">🧾 In Steuer ${t.year} ansehen</a>` : `<button class="btn" data-act="moneyToTax" data-id="${x.id}">🧾 Zur Steuer ${(x.date || today()).slice(0, 4)} hinzufügen</button>`;
+  return { title: x.id ? 'Buchung' : 'Neue Buchung', back, body: info + form('money', x, back).replace('<label class="field">', typ + '<label class="field">') + (taxBtn ? `<div class="row pad">${taxBtn}</div>` : '') };
+}
+
+/* ---------- Kontoauszug-Import ---------- */
+let importDraft = null;
+function buildDraft(st, fileName, parsed) {
+  const rows = markDuplicates(parsed || statementRows(st), S.money).map(r => {
+    const s = suggestCategory(r, S.rules, S.contracts);
+    const tax = suggestTax(r, S.contracts);
+    const skip = r.dup || r.transfer;
+    return { ...r, category: s.category, why: s.why, include: !skip, changed: false, tax: tax || 'sonstiges', taxOn: !!tax && !skip };
+  });
+  importDraft = { st, fileName, rows };
+}
+function catOptions(sel, isIn) {
+  return (isIn ? MONEY_IN : MONEY_OUT).map(c => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
+}
+function vImport() {
+  if (!importDraft) return { title: 'Import', back: '#/geld', body: '<p class="muted pad">Bitte zuerst unter „Geld“ eine CSV-Datei auswählen.</p>' };
+  const { st, rows, fileName } = importDraft;
+  const sel = key => !st ? '' : `<select data-impcol="${key}"><option value="-1">– keine –</option>${st.header.map((h, i) => `<option value="${i}" ${st.cols[key] === i ? 'selected' : ''}>${esc(h || 'Spalte ' + (i + 1))}</option>`).join('')}</select>`;
+  const n = rows.filter(r => r.include).length, dups = rows.filter(r => r.dup).length;
+  const inc = rows.filter(r => r.include && r.amountCents > 0).reduce((s, r) => s + r.amountCents, 0);
+  const out = rows.filter(r => r.include && r.amountCents < 0).reduce((s, r) => s - r.amountCents, 0);
+  const nTax = rows.filter(r => r.include && r.taxOn).length;
+  return {
+    title: 'Kontoauszug prüfen', back: '#/geld',
+    body: `<section class="card"><b>${esc(fileName)}</b><small>${rows.length} Buchungen erkannt${dups ? ` · ${dups} schon vorhanden (abgewählt)` : ''}</small>
+      ${st ? `<small>Erkannt als: ${st.source === 'paypal' ? 'PayPal' : 'Bank-Export'}</small>` : '<small>Aus kopiertem Text – bitte Beträge und Datum kurz prüfen (± tippen dreht das Vorzeichen).</small>'}
+      ${rows.some(r => r.viaPaypal) ? '<p class="warn small">Tipp: Buchungen an „PayPal“ sind hier nur Sammelbeträge. Wenn du auch deinen PayPal-Export importierst, diese hier abwählen – sonst zählen sie doppelt.</p>' : ''}
+      ${st ? `<details><summary>Spalten anpassen</summary>
+        <label class="field"><span>Datum</span>${sel('date')}</label><label class="field"><span>Betrag</span>${sel('amount')}</label>
+        <label class="field"><span>Name (Empfänger / Auftraggeber)</span>${sel('name')}</label><label class="field"><span>Verwendungszweck</span>${sel('purpose')}</label>
+      </details>` : ''}</section>
+    <section class="card grid3"><div><small>Auswahl</small><b>${n}</b></div><div><small>+ Einnahmen</small><b class="pos">${eur(inc)}</b></div><div><small>− Ausgaben</small><b class="neg">${eur(out)}</b></div></section>
+    ${nTax ? `<p class="card small">🧾 <b>${nTax} Buchung(en)</b> sind vermutlich steuerlich interessant und werden automatisch unter „Steuer“ eingetragen. Haken entfernen, wenn nicht.</p>` : ''}
+    <p class="muted pad small">Kategorien sind vorgeschlagen. Tippe eine an, um sie zu ändern – die App merkt sich das für diesen Namen und wendet es auf gleiche Buchungen an.</p>
+    <section class="card"><ul class="list imp">${rows.map((r, i) => `<li class="${r.dup ? 'dup' : ''}">
+      <input type="checkbox" data-impinc="${i}" ${r.include ? 'checked' : ''} aria-label="übernehmen">
+      <div class="impmain"><div class="split"><b>${esc(r.name || r.text || 'Ohne Namen')}</b><span class="amt ${r.amountCents < 0 ? 'neg' : 'pos'}">${st ? '' : `<button class="icon flip" data-act="impflip" data-i="${i}" aria-label="Vorzeichen ändern">±</button>`}${eur(r.amountCents)}</span></div>
+        <small>${fd(r.date)}${r.purpose ? ' · ' + esc(r.purpose.slice(0, 70)) : ''}${r.dup ? ' · <b>schon importiert</b>' : ''}${r.transfer ? ' · <b>Umbuchung PayPal ↔ Bank</b>' : ''}${r.viaPaypal ? ' · PayPal' : ''}</small>
+        <select data-impcat="${i}" class="${r.why || r.changed ? '' : 'unsure'}">${catOptions(r.category, r.amountCents > 0)}</select>
+        ${r.amountCents < 0 ? `<div class="taxrow ${r.taxOn ? 'on' : ''}"><label><input type="checkbox" data-imptax="${i}" ${r.taxOn ? 'checked' : ''}> 🧾 Steuer</label>${r.taxOn ? `<select data-imptaxcat="${i}">${opts(TAX_CATS, r.tax)}</select>` : ''}</div>` : ''}</div></li>`).join('')}</ul></section>
+    <div class="stickybar"><button class="btn primary" data-act="commitImport" ${n ? '' : 'disabled'}>${n} Buchungen übernehmen${nTax ? ` (${nTax} → Steuer)` : ''}</button></div>`,
+  };
+}
+// Buchungen als Steuer-Einträge anlegen und verknüpfen: pairs = [[moneyEntry, taxCategory], ...]
+function linkTax(pairs) {
+  const items = Store.saveMany('tax', pairs.map(([m, cat]) => ({
+    year: Number(m.date.slice(0, 4)), category: cat, title: (m.name || m.note || m.category || 'Buchung').slice(0, 120),
+    amountCents: Math.abs(m.amountCents), date: m.date, notes: 'Aus Kontoauszug' + (m.purpose ? ': ' + m.purpose : ''), moneyId: m.id,
+  })));
+  const now = Date.now();
+  items.forEach((t, i) => { const m = Store.state.money.find(x => x.id === pairs[i][0].id); if (m) { m.taxId = t.id; m.u = now; } });
+  Store.changed();
+  return items;
+}
+function taxSuggestions(year) {
+  return S.money.filter(m => m.amountCents < 0 && (m.date || '').startsWith(String(year)) && !m.taxSkip && !(m.taxId && byId('tax', m.taxId)))
+    .map(m => [m, suggestTax({ name: m.name || m.note || '', purpose: m.purpose || '', text: '', amountCents: m.amountCents }, S.contracts)])
+    .filter(([, t]) => t);
+}
+function vImportText() {
+  return {
+    title: 'Text aus Screenshot', back: '#/geld',
+    body: `<section class="card"><h2>So geht's</h2>
+      <p class="small"><b>iPhone:</b> Screenshot der Umsätze (Bank-App oder PayPal) in „Fotos“ öffnen → auf den Text lange drücken → „Alle auswählen“ → „Kopieren“.<br>
+      <b>Android:</b> Screenshot öffnen → „Lens“ bzw. „Text“ → „Alles auswählen“ → „Kopieren“.<br>Dann hier einfügen. Mehrere Screenshots nacheinander einfügen ist möglich.</p></section>
+    <form class="card form" data-pastetext><label class="field"><span>Kopierter Text</span><textarea name="t" rows="10" placeholder="z. B.&#10;Heute&#10;REWE Markt GmbH&#10;-54,37 €"></textarea></label>
+      <button class="btn primary" type="submit">Buchungen erkennen</button></form>`,
+  };
+}
+function upsertRule(name, category) {
+  const key = nk(name);
+  if (key.length < 3) return;
+  const ex = S.rules.find(r => nk(r.match) === key);
+  if (ex && ex.category === category) return;
+  Store.save('rules', { ...(ex || {}), match: name, category });
+}
+function vRules() {
+  const rules = [...S.rules].sort((a, b) => a.match.localeCompare(b.match));
+  return {
+    title: 'Kategorie-Regeln', back: '#/geld',
+    body: `<p class="muted pad small">Die App lernt automatisch: Wenn du bei einer importierten Buchung die Kategorie änderst, wird hier eine Regel gespeichert. Bekannte Firmen (REWE, Aral, Telekom …) und deine Versicherungen erkennt sie auch ohne Regel.</p>
+    <section class="card">${rules.length ? `<ul class="list">${rules.map(r => `<li><span class="grow"><b>${esc(r.match)}</b><small>→ ${esc(r.category)}</small></span><button class="icon" data-act="delRule" data-id="${r.id}" aria-label="Löschen">🗑️</button></li>`).join('')}</ul>` : '<p class="muted">Noch keine eigenen Regeln.</p>'}</section>`,
+  };
+}
+
+function vTax(_, q) {
+  const y = Number(q.get('j')) || new Date().getFullYear();
+  const items = S.tax.filter(t => t.year === y).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const sums = {};
+  for (const t of items) { const f = TAX_CATS[t.category]?.[1] || '–'; sums[f] = (sums[f] || 0) + t.amountCents; }
+  const total = items.reduce((s, t) => s + t.amountCents, 0);
+  const missing = items.filter(t => !S.docs.some(d => d.taxId === t.id)).length;
+  return {
+    title: `Steuer ${y}`, fab: `#/steuer-edit/neu?j=${y}`,
+    body: `<div class="monthnav"><a class="btn small" href="#/steuer?j=${y - 1}">‹ ${y - 1}</a><b>Steuerjahr ${y}</b><a class="btn small" href="#/steuer?j=${y + 1}">${y + 1} ›</a></div>
+    <section class="card"><h2>Summen nach Formular</h2>
+      ${Object.keys(sums).length ? Object.entries(sums).map(([f, s]) => `<div class="split"><span>${esc(f)}</span><b>${eur(s)}</b></div>`).join('') + `<div class="split total"><span>Gesamt</span><b>${eur(total)}</b></div>` : '<p class="muted">Noch keine Belege für dieses Jahr.</p>'}
+      ${missing ? `<p class="warn">⚠️ ${missing} Eintrag/Einträge ohne Beleg-Datei.</p>` : ''}
+    </section>
+    <div class="row quick"><a class="btn primary" href="#/steuer-edit/neu?j=${y}">📷 Beleg erfassen</a>
+      ${items.length ? `<button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button>` : ''}</div>
+    ${(() => { const sg = taxSuggestions(y); return sg.length ? `<section class="card"><div class="split"><h2>Vorschläge aus Kontoauszügen (${sg.length})</h2><button class="btn small" data-act="taxAcceptAll" data-year="${y}">Alle übernehmen</button></div>
+      <ul class="list">${sg.slice(0, 50).map(([m, t]) => `<li><span class="grow"><b>${esc(m.name || m.note || m.category)}</b><small>${fd(m.date)} · ${esc(TAX_CATS[t][0])}</small></span><span class="amt neg">${eur(m.amountCents)}</span>
+        <button class="icon" data-act="taxAccept" data-id="${m.id}" data-cat="${t}" aria-label="Übernehmen">＋</button><button class="icon" data-act="taxSkip" data-id="${m.id}" aria-label="Ignorieren">✕</button></li>`).join('')}</ul></section>` : ''; })()}
+    <section class="card"><h2>Belege</h2>${items.length ? `<ul class="list">${items.map(t => {
+      const n = S.docs.filter(d => d.taxId === t.id).length;
+      return `<li><a href="#/steuer-edit/${t.id}"><span><b>${esc(t.title)}</b><small>${esc(TAX_CATS[t.category]?.[0] || t.category)} · ${fd(t.date)} · ${n ? n + ' Datei' + (n > 1 ? 'en' : '') : '<span class="late">kein Beleg</span>'}</small></span><span class="amt">${t.amountCents ? eur(t.amountCents) : ''}</span></a></li>`;
+    }).join('')}</ul>` : '<p class="muted">Fotografiere Rechnungen und Bescheinigungen direkt, wenn du sie bekommst – dann ist im nächsten Jahr alles fertig.</p>'}</section>
+    <details class="card"><summary>So kommt es zu ELSTER</summary><p class="muted">Das ZIP enthält eine Übersicht (HTML und CSV für Excel) mit Summen pro Formular und alle Belege. In Mein ELSTER trägst du die Summen in die genannten Anlagen ein und lädst Belege nur hoch, wenn das Finanzamt sie verlangt. Das ist keine Steuerberatung – prüf die Zuordnung bitte selbst.</p></details>`,
+  };
+}
+function vTaxEdit(id, q) {
+  const y = Number(q.get('j')) || new Date().getFullYear();
+  const t = id === 'neu' ? { year: y, date: today(), category: 'wk_arbeitsmittel' } : byId('tax', id);
+  if (!t) return notFound();
+  const back = `#/steuer?j=${t.year}`;
+  const files = t.id ? '' : `<div class="field"><span>Beleg</span>
+    <div class="row"><label class="btn">📷 Foto aufnehmen<input class="vh" type="file" accept="image/*" capture="environment" data-preview></label>
+    <label class="btn">📄 Datei / PDF<input class="vh" type="file" accept="image/*,application/pdf" multiple data-preview></label></div><small class="muted" data-preview-out>Noch keine Datei gewählt.</small></div>`;
+  return {
+    title: t.id ? 'Steuerbeleg' : 'Neuer Steuerbeleg', back,
+    body: form('tax', t, back, files) + (t.id ? docsSection({ taxId: t.id }, S.docs.filter(d => d.taxId === t.id)) : ''),
+  };
+}
+
+function vDocs() {
+  const docs = [...S.docs].sort((a, b) => (b.added || '').localeCompare(a.added || ''));
+  return {
+    title: 'Dokumente',
+    body: `<section class="card"><h2>Neues Dokument</h2><p class="muted">Für Verträge, Schäden oder Steuer am besten direkt dort hochladen – dann ist es verknüpft.</p>${uploadButtons({})}</section>
+    <section class="card"><h2>Alle Dokumente (${docs.length})</h2>${docs.length ? `<ul class="list">${docs.map(d => docRow(d, true)).join('')}</ul>` : '<p class="muted">Noch keine Dokumente.</p>'}</section>`,
+  };
+}
+
+function vSettings() {
+  const st = { ok: '✅ Mit Google Drive synchronisiert', syncing: '🔄 Synchronisiere …', auth: '⚠️ Nicht verbunden', error: '⚠️ Fehler beim Synchronisieren', offline: '⚠️ Nicht verbunden' }[Store.status];
+  return {
+    title: 'Einstellungen', back: '#/home',
+    body: `<section class="card"><h2>Speicher</h2>
+      ${Store.demo ? '<p class="warn">Demo-Modus: Daten liegen nur in diesem Browser. Für Google Drive die Client-ID in config.js eintragen (siehe Anleitung).</p>' : `<p>${st}</p><p class="muted small">Deine Daten liegen in Google Drive im Ordner „Mein Leben“ – verschlüsselt. Google kann sie nicht lesen. Tägliche Sicherungen: Unterordner „Sicherungen“ (30 Tage).</p>`}
+      <div class="row"><button class="btn" data-act="gconnect">🔄 Jetzt synchronisieren</button></div></section>
+    <section class="card"><h2>Erinnerungen im Kalender</h2>
+      <p class="muted">Exportiert alle offenen Fristen, Kündigungsfristen und Schaden-Nachfragen als Kalenderdatei (mit Erinnerung). Auf dem iPhone öffnen → „Alle hinzufügen“. Bei neuen Fristen einfach erneut exportieren.</p>
+      <button class="btn primary" data-act="exportIcs">📅 Kalenderdatei exportieren</button></section>
+    <form class="card form" data-pw><h2>Passwort ändern</h2>
+      <input type="text" name="username" value="lebensordner" autocomplete="username" class="vh" tabindex="-1" aria-hidden="true">
+      <label class="field"><span>Aktuelles Passwort</span><input type="password" name="old" autocomplete="current-password" required></label>
+      <label class="field"><span>Neues Passwort (mind. 10 Zeichen)</span><input type="password" name="new" autocomplete="new-password" minlength="10" required></label>
+      <label class="field"><span>Neues Passwort wiederholen</span><input type="password" name="new2" autocomplete="new-password" minlength="10" required></label>
+      <button class="btn primary" type="submit">Passwort ändern</button></form>
+    <section class="card"><h2>Sicherheit</h2><p class="muted">Ohne dein Passwort kann niemand die Daten lesen – auch Google nicht. <b>Passwort vergessen = Daten weg.</b> Bewahre es im Passwort-Manager auf.</p>
+      <button class="btn danger" data-act="logout">Auf diesem Gerät abmelden</button></section>`,
+  };
+}
+function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<p class="muted pad">Dieser Eintrag existiert nicht mehr.</p>' }; }
+
+const VIEWS = {
+  home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
+  fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, dokumente: vDocs, einstellungen: vSettings,
+};
+const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'fristen', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', einstellungen: 'home' };
+
+function syncBadge() {
+  if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
+  const m = { ok: ['✓', 'Synchronisiert'], syncing: ['⟳', 'Synchronisiere …'], auth: ['⚠ Verbinden', 'Tippen, um mit Google zu verbinden'], error: ['⚠ Fehler', 'Tippen zum Wiederholen'], offline: ['⚠ Verbinden', 'Tippen, um mit Google zu verbinden'] }[Store.status];
+  return `<button class="sync s-${Store.status}" data-act="gconnect" title="${m[1]}">${m[0]}</button>`;
+}
+function route() {
+  if (!S) return;
+  const [p, qs] = (location.hash.slice(1) || '/home').split('?');
+  const parts = p.split('/').filter(Boolean);
+  const name = VIEWS[parts[0]] ? parts[0] : 'home';
+  const v = VIEWS[name](parts[1], new URLSearchParams(qs || ''));
+  const tab = TAB_OF[name] || name;
+  app.innerHTML = `<header class="top">${v.back ? `<a class="icon" href="${v.back}" aria-label="Zurück">‹</a>` : '<span class="logo">📒</span>'}<h1>${esc(v.title)}</h1>${syncBadge()}${v.actions || ''}</header>
+    <main>${v.body}</main>
+    ${v.fab ? `<a class="fab" href="${v.fab}" aria-label="Neu">＋</a>` : ''}
+    <nav class="tabs">${TABS.map(([k, i, l]) => `<a href="#/${k}" class="${k === tab ? 'on' : ''}"><span>${i}</span><small>${l}</small></a>`).join('')}</nav>`;
+  if (location.hash !== lastHash) { window.scrollTo(0, 0); lastHash = location.hash; }
+}
+
+/* ---------- Anmeldung / Einrichtung ---------- */
+function screen(inner) {
+  S = null;
+  app.innerHTML = `<div class="login"><div class="card"><div class="logo big">📒</div><h1>Mein Leben</h1>${inner}</div></div>`;
+}
+function showConnect(msg) {
+  screen(`<p class="muted">${Store.demo ? '<b>Demo-Modus</b> – Daten bleiben nur in diesem Browser.' : 'Deine Daten liegen verschlüsselt in deinem Google Drive.'}</p>
+    ${msg ? `<p class="warn">${esc(msg)}</p>` : ''}
+    <button class="btn primary" data-act="gstart">${Store.demo ? 'Demo starten' : '🔐 Mit Google anmelden'}</button>`);
+}
+function showSetup() {
+  screen(`<p class="muted">Lege dein Passwort fest. Es verschlüsselt alle Daten, bevor sie zu Google gehen. <b>Ohne Passwort sind die Daten verloren</b> – im Passwort-Manager speichern!</p>
+    <form class="form" data-login="setup">
+      <input type="text" name="username" value="lebensordner" autocomplete="username" class="vh" tabindex="-1" aria-hidden="true">
+      <label class="field"><span>Passwort (mind. 10 Zeichen)</span><input type="password" name="pw" required minlength="10" autocomplete="new-password"></label>
+      <label class="field"><span>Passwort wiederholen</span><input type="password" name="pw2" required minlength="10" autocomplete="new-password"></label>
+      <label class="check"><input type="checkbox" name="remember" checked> Auf diesem Gerät merken</label>
+      <button class="btn primary" type="submit">Einrichten</button></form>`);
+}
+function showUnlock() {
+  screen(`<p class="muted">Passwort eingeben, um deine Daten zu entschlüsseln.</p>
+    <form class="form" data-login="unlock">
+      <input type="text" name="username" value="lebensordner" autocomplete="username" class="vh" tabindex="-1" aria-hidden="true">
+      <label class="field"><span>Passwort</span><input type="password" name="pw" required autocomplete="current-password"></label>
+      <label class="check"><input type="checkbox" name="remember" checked> Auf diesem Gerät merken</label>
+      <button class="btn primary" type="submit">Entsperren</button></form>`);
+}
+async function startApp() { lastHash = null; reload(); }
+
+/* ---------- Anzeigen / Teilen von Dateien ---------- */
+function overlay(html) {
+  closeOverlay();
+  const o = document.createElement('div');
+  o.className = 'overlay';
+  o.innerHTML = `<div class="sheet"><button class="icon close" data-act="closeOverlay" aria-label="Schließen">✕</button>${html}</div>`;
+  document.body.appendChild(o);
+}
+function closeOverlay() {
+  document.querySelectorAll('.overlay').forEach(o => { o.querySelectorAll('[data-blob]').forEach(x => URL.revokeObjectURL(x.dataset.blob)); o.remove(); });
+}
+let shareFile = null;
+function showFile(blob, name, preview) {
+  const url = URL.createObjectURL(blob);
+  shareFile = new File([blob], name, { type: blob.type });
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [shareFile] }));
+  overlay(`<h2>${esc(name)}</h2>
+    ${preview && blob.type.startsWith('image/') ? `<img class="preview" src="${url}" alt="">` : `<p class="muted">${size(blob.size)}</p>`}
+    <div class="row" data-blob="${url}">
+      ${canShare ? '<button class="btn primary" data-act="shareFile">📤 Öffnen / Teilen / Sichern</button>' : ''}
+      <a class="btn ${canShare ? '' : 'primary'}" href="${url}" download="${esc(name)}">⬇️ Herunterladen</a>
+      ${blob.type === 'application/pdf' && !canShare ? `<a class="btn" href="${url}" target="_blank" rel="noopener">Im Browser öffnen</a>` : ''}
+    </div>`);
+}
+
+/* ---------- Steuer-ZIP und Kalender ---------- */
+const safeName = s => String(s).replace(/[^\p{L}\p{N}._ -]+/gu, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Datei';
+const EXT = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/heic': '.heic', 'image/webp': '.webp' };
+async function exportTax(year) {
+  const items = S.tax.filter(t => t.year === year).sort((a, b) => (a.category + a.date).localeCompare(b.category + b.date));
+  const files = [], rows = [], sums = {};
+  const csv = ['﻿Nr;Kategorie;Formular;Datum;Bezeichnung;Betrag;Belege;Notiz'];
+  const q = s => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  let missing = 0;
+  for (const [i, t] of items.entries()) {
+    const nr = String(i + 1).padStart(3, '0');
+    const [label, formName] = TAX_CATS[t.category] || [t.category, '–'];
+    const docs = S.docs.filter(d => d.taxId === t.id);
+    const names = [];
+    for (const [j, d] of docs.entries()) {
+      const ext = (d.title.match(/\.[^.]+$/) || [EXT[d.mime] || ''])[0];
+      const name = `${nr}${docs.length > 1 ? '-' + (j + 1) : ''}_${t.date || ''}_${safeName(d.title).replace(/\.[^.]+$/, '')}${ext}`;
+      try { files.push({ name: 'Belege/' + name, data: await Store.docBytes(d) }); names.push(name); } catch { missing++; }
+    }
+    sums[formName] = (sums[formName] || 0) + t.amountCents;
+    csv.push([nr, q(label), q(formName), fd(t.date), q(t.title), (t.amountCents / 100).toFixed(2).replace('.', ','), q(names.join(', ')), q(t.notes)].join(';'));
+    rows.push(`<tr><td>${nr}</td><td>${esc(label)}<br><small>${esc(formName)}</small></td><td>${fd(t.date)}</td><td>${esc(t.title)}${t.notes ? `<br><small>${esc(t.notes)}</small>` : ''}</td><td class="r">${eur(t.amountCents)}</td><td>${names.map(esc).join('<br>')}</td></tr>`);
+  }
+  const total = items.reduce((s, t) => s + t.amountCents, 0);
+  const html = `<!doctype html><html lang="de"><meta charset="utf-8"><title>Steuer ${year} – Belegübersicht</title>
+<style>body{font:14px system-ui,sans-serif;margin:24px;color:#111}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px;vertical-align:top;text-align:left}.r{text-align:right;white-space:nowrap}small{color:#555}h1{font-size:20px}</style>
+<h1>Steuererklärung ${year} – Belegübersicht</h1><p>Erstellt am ${fd(today())} mit Mein Leben. Keine Steuerberatung – Beträge und Zuordnung bitte in ELSTER prüfen.</p>
+<h2>Summen nach Formular</h2><table>${Object.entries(sums).map(([f, s]) => `<tr><td>${esc(f)}</td><td class="r">${eur(s)}</td></tr>`).join('')}<tr><th>Gesamt</th><th class="r">${eur(total)}</th></tr></table>
+<h2>Einzelne Belege</h2><table><tr><th>Nr</th><th>Kategorie</th><th>Datum</th><th>Bezeichnung</th><th>Betrag</th><th>Datei</th></tr>${rows.join('')}</table></html>`;
+  files.unshift({ name: `Uebersicht-${year}.html`, data: enc8.encode(html) }, { name: `Uebersicht-${year}.csv`, data: enc8.encode(csv.join('\r\n')) });
+  if (missing) toast(`${missing} Datei(en) konnten nicht geladen werden (mit Google verbinden?)`, true);
+  showFile(makeZip(files), `Steuer-${year}-Belege.zip`, false);
+}
+function exportIcs() {
+  const ev = [];
+  for (const d of S.deadlines) if (!d.done && d.due) ev.push({ uid: `frist-${d.id}`, date: d.due, title: d.title, desc: d.notes, alarmDays: d.remindDays || 0 });
+  for (const c of S.contracts) { const n = nextNotice(c); if (n) ev.push({ uid: `kuendigung-${c.id}-${n}`, date: n, title: `Kündigungsfrist: ${c.name}`, desc: `${c.company} ${c.policyNumber}`.trim(), alarmDays: 14 }); }
+  for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp) ev.push({ uid: `schaden-${c.id}-${c.followUp}`, date: c.followUp, title: `Schaden nachfragen: ${c.title}`, desc: c.claimNumber ? `Schadennummer ${c.claimNumber}` : '', alarmDays: 0 });
+  if (!ev.length) return toast('Keine offenen Termine zum Exportieren');
+  showFile(makeIcs(ev), 'MeinLeben-Fristen.ics', false);
+}
+
+/* ---------- Ereignisse ---------- */
+async function afterConnect() {
+  const hasKey = await Store.openDrive();
+  if (!hasKey) return showSetup();
+  if (Store.unlocked) { await Store.sync(); return startApp(); }
+  showUnlock();
+}
+document.addEventListener('submit', async e => {
+  const f = e.target;
+  if (f.dataset.login) {
+    e.preventDefault();
+    const d = new FormData(f), btn = f.querySelector('[type=submit]');
+    try {
+      btn.disabled = true; btn.textContent = 'Bitte warten …';
+      if (f.dataset.login === 'setup') {
+        if (d.get('pw') !== d.get('pw2')) throw new Error('Passwörter stimmen nicht überein');
+        await Store.setup(d.get('pw'), d.get('remember') === 'on');
+      } else await Store.unlock(d.get('pw'), d.get('remember') === 'on');
+      startApp();
+    } catch (err) {
+      toast(err.needAuth ? 'Google-Verbindung abgelaufen – bitte neu anmelden' : err.message, true);
+      if (err.needAuth) return showConnect();
+      btn.disabled = false; btn.textContent = f.dataset.login === 'setup' ? 'Einrichten' : 'Entsperren';
+    }
+    return;
+  }
+  if (f.dataset.pastetext !== undefined) {
+    e.preventDefault();
+    const rows = parsePastedText(new FormData(f).get('t') || '');
+    if (!rows.length) return toast('Keine Beträge gefunden. Bitte den kopierten Text prüfen.', true);
+    buildDraft(null, 'Text aus Screenshot', rows);
+    return go('#/import');
+  }
+  if (f.dataset.pw !== undefined) {
+    e.preventDefault();
+    const d = new FormData(f);
+    try {
+      if (d.get('new') !== d.get('new2')) throw new Error('Neue Passwörter stimmen nicht überein');
+      await Store.changePassword(d.get('old'), d.get('new'));
+      f.reset(); toast('Passwort geändert');
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (!f.dataset.form) return;
+  e.preventDefault();
+  const col = f.dataset.form, id = f.dataset.id;
+  const btn = f.querySelector('[type=submit]');
+  try {
+    btn.disabled = true;
+    const item = readForm(f, SPECS[col]());
+    if (col === 'money') {
+      const isIn = f.elements.typ?.value === 'in';
+      item.amountCents = Math.abs(item.amountCents) * (isIn ? 1 : -1);
+      if (!item.amountCents) throw new Error('Bitte einen Betrag eingeben');
+    }
+    if (col === 'tax' && !item.year) item.year = new Date().getFullYear();
+    if (col === 'deadlines' && item.remindDays === null) item.remindDays = 0;
+    const old = id ? byId(col, id) : null;
+    const saved = Store.save(col, id ? { ...old, ...item, id } : item);
+    if (col === 'money' && old?.name && old.category !== item.category) {
+      upsertRule(old.name, item.category);
+      const same = S.money.filter(x => x.id !== id && x.name && nk(x.name) === nk(old.name) && x.category !== item.category && (x.amountCents > 0) === (item.amountCents > 0));
+      if (same.length && confirm(`Auch die anderen ${same.length} Buchungen von „${old.name}“ auf „${item.category}“ setzen?`)) {
+        const now = Date.now();
+        for (const x of same) { x.category = item.category; x.u = now; }
+        Store.changed();
+      }
+      toast(`Gemerkt: ${old.name} → ${item.category}`);
+    }
+    if (col === 'tax' && !id) {
+      const files = [...f.querySelectorAll('input[type=file]')].flatMap(i => [...i.files]);
+      if (files.length) await uploadFiles(files, { taxId: saved.id });
+    }
+    if (!(col === 'money' && old?.name && old.category !== item.category)) toast('Gespeichert');
+    S = Store.state;
+    let back = f.dataset.back;
+    if (col === 'money') back = `#/geld?m=${(item.date || today()).slice(0, 7)}`;
+    if (col === 'tax') back = `#/steuer?j=${item.year}`;
+    if (col === 'claims' && !id) back = `#/schaden-edit/${saved.id}`;
+    go(back);
+  } catch (err) { toast(err.message, true); btn.disabled = false; }
+});
+
+document.addEventListener('change', async e => {
+  const inp = e.target;
+  if (inp.dataset.upload !== undefined && inp.files?.length) {
+    try { await uploadFiles([...inp.files], new URLSearchParams(inp.dataset.upload)); reload(); }
+    catch (err) { toast(err.message, true); }
+    inp.value = '';
+  }
+  if (inp.dataset.bankimport !== undefined && inp.files?.length) {
+    const file = inp.files[0];
+    inp.value = '';
+    try {
+      if (/\.pdf$/i.test(file.name)) throw new Error('PDF-Kontoauszüge kann die App nicht lesen. Bitte im Online-Banking „Umsätze exportieren“ als CSV wählen.');
+      const st = readStatement(decodeBankFile(await file.arrayBuffer()));
+      buildDraft(st, file.name);
+      if (!importDraft.rows.length) throw new Error('Keine Buchungen gefunden. Bitte unter „Spalten anpassen“ prüfen.');
+      go('#/import');
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (inp.dataset.impcol !== undefined && importDraft) {
+    importDraft.st.cols[inp.dataset.impcol] = Number(inp.value);
+    buildDraft(importDraft.st, importDraft.fileName); route(); return;
+  }
+  if (inp.dataset.impinc !== undefined && importDraft) {
+    importDraft.rows[Number(inp.dataset.impinc)].include = inp.checked;
+    const keep = window.scrollY; route(); window.scrollTo(0, keep); return;
+  }
+  if (inp.dataset.imptax !== undefined && importDraft) {
+    importDraft.rows[Number(inp.dataset.imptax)].taxOn = inp.checked;
+    const keep = window.scrollY; route(); window.scrollTo(0, keep); return;
+  }
+  if (inp.dataset.imptaxcat !== undefined && importDraft) {
+    importDraft.rows[Number(inp.dataset.imptaxcat)].tax = inp.value; return;
+  }
+  if (inp.dataset.impcat !== undefined && importDraft) {
+    const r = importDraft.rows[Number(inp.dataset.impcat)];
+    r.category = inp.value; r.changed = true;
+    let n = 0;
+    if (r.name) for (const o of importDraft.rows) if (o !== r && !o.changed && nk(o.name) === nk(r.name) && (o.amountCents > 0) === (r.amountCents > 0)) { o.category = r.category; o.why = 'Regel'; n++; }
+    const keep = window.scrollY; route(); window.scrollTo(0, keep);
+    if (n) toast(`Auch ${n} weitere Buchung(en) von „${r.name}“ angepasst`);
+    return;
+  }
+  if (inp.dataset.preview !== undefined) {
+    const all = [...inp.form.querySelectorAll('input[data-preview]')].flatMap(i => [...i.files]);
+    inp.form.querySelector('[data-preview-out]').textContent = all.length ? '✅ ' + all.map(f => f.name || 'Foto').join(', ') : 'Noch keine Datei gewählt.';
+  }
+  if (inp.dataset.act === 'toggleDeadline') {
+    const d = byId('deadlines', inp.dataset.id);
+    Store.save('deadlines', { ...d, done: inp.checked }); reload();
+  }
+});
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]');
+  if (!b || b.dataset.act === 'toggleDeadline') return;
+  e.preventDefault();
+  const a = b.dataset.act;
+  try {
+    if (a === 'gstart' || a === 'gconnect') {
+      // Popup muss direkt im Tippen geöffnet werden – deshalb kein await davor
+      const p = Store.B.connected() ? Promise.resolve() : Store.connect();
+      await p;
+      if (a === 'gstart' || !Store.unlocked) return afterConnect();
+      if (!Store.ids.root) await Store.openDrive();
+      await Store.sync(); toast('Synchronisiert');
+    } else if (a === 'reload') { location.reload(); }
+    else if (a === 'openDoc') {
+      const d = byId('docs', b.dataset.id);
+      toast('Öffne …');
+      const bytes = await Store.docBytes(d);
+      document.querySelectorAll('.toast').forEach(x => x.remove());
+      showFile(new Blob([bytes], { type: d.mime }), d.title, true);
+    } else if (a === 'shareFile') {
+      try { await navigator.share({ files: [shareFile], title: shareFile.name }); }
+      catch (err) { if (err.name !== 'AbortError') toast('Teilen nicht möglich – bitte „Herunterladen“ nutzen', true); }
+    } else if (a === 'closeOverlay') { closeOverlay(); }
+    else if (a === 'exportTax') { toast('Erstelle ZIP …'); await exportTax(Number(b.dataset.year)); }
+    else if (a === 'exportIcs') { exportIcs(); }
+    else if (a === 'commitImport' && importDraft) {
+      const rows = importDraft.rows.filter(r => r.include);
+      const saved = Store.saveMany('money', rows.map(r => ({ date: r.date, amountCents: r.amountCents, category: r.category, note: (r.name || r.purpose || '').slice(0, 80), name: r.name, purpose: r.purpose, imp: r.imp, src: r.src || 'bank' })));
+      for (const r of rows) if (r.changed && r.name) upsertRule(r.name, r.category);
+      const taxRows = rows.map((r, i) => [r, saved[i]]).filter(([r]) => r.taxOn && r.amountCents < 0);
+      if (taxRows.length) linkTax(taxRows.map(([r, m]) => [m, r.tax]));
+      const last = rows.map(r => r.date).sort().pop();
+      importDraft = null;
+      toast(`${rows.length} Buchungen übernommen${taxRows.length ? `, ${taxRows.length} davon in Steuer` : ''}`);
+      S = Store.state; go(`#/geld?m=${last.slice(0, 7)}`);
+    }
+    else if (a === 'impflip' && importDraft) {
+      const r = importDraft.rows[Number(b.dataset.i)];
+      r.amountCents = -r.amountCents;
+      const sc = suggestCategory(r, S.rules, S.contracts); r.category = sc.category; r.why = sc.why;
+      const tx = suggestTax(r, S.contracts); r.tax = tx || 'sonstiges'; r.taxOn = !!tx;
+      const keep = window.scrollY; route(); window.scrollTo(0, keep);
+    }
+    else if (a === 'taxAccept') { const m = byId('money', b.dataset.id); linkTax([[m, b.dataset.cat]]); toast('In Steuer übernommen'); reload(); }
+    else if (a === 'taxAcceptAll') { const sg = taxSuggestions(Number(b.dataset.year)); linkTax(sg); toast(`${sg.length} Einträge in Steuer übernommen`); reload(); }
+    else if (a === 'taxSkip') { const m = byId('money', b.dataset.id); Store.save('money', { ...m, taxSkip: true }); reload(); }
+    else if (a === 'moneyToTax') {
+      const m = byId('money', b.dataset.id);
+      const cat = suggestTax({ name: m.name || m.note || '', purpose: m.purpose || '', text: '', amountCents: m.amountCents }, S.contracts) || 'sonstiges';
+      const [t] = linkTax([[m, cat]]);
+      toast('In Steuer eingetragen – Kategorie prüfen und Beleg anhängen'); S = Store.state; go(`#/steuer-edit/${t.id}`);
+    }
+    else if (a === 'delRule') { Store.remove('rules', b.dataset.id); reload(); }
+    else if (a === 'delDoc') {
+      if (!confirm('Dokument wirklich löschen?')) return;
+      await Store.removeDoc(b.dataset.id); toast('Gelöscht'); reload();
+    } else if (a === 'delItem') {
+      if (!confirm('Wirklich löschen?')) return;
+      Store.remove(b.dataset.col, b.dataset.id); toast('Gelöscht');
+      S = Store.state; go(b.dataset.col === 'claims' ? '#/vertraege' : b.dataset.back);
+    } else if (a === 'logout') {
+      if (!confirm('Auf diesem Gerät abmelden? Deine Daten in Google Drive bleiben erhalten.')) return;
+      await Store.forgetDevice(); showConnect();
+    }
+  } catch (err) {
+    if (err.needAuth) toast('Bitte oben auf „Verbinden“ tippen', true);
+    else toast(err.message, true);
+  }
+});
+// Download-Link im Overlay soll normal funktionieren
+document.addEventListener('click', e => { if (e.target.closest('.overlay a[download], .overlay a[target]')) setTimeout(closeOverlay, 500); }, true);
+
+window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && Store.unlocked && Store.B.connected()) Store.sync().catch(() => {});
+});
+
+Store.onChange = () => { if (S) { S = Store.state; if (!document.querySelector('form:focus-within') && !document.querySelector('.overlay')) route(); } };
+Store.onStatus = () => { const el = document.querySelector('header .sync'); if (el) el.outerHTML = syncBadge(); };
+
+(async function init() {
+  try {
+    await Store.init();
+    if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+    if (Store.unlocked) { startApp(); if (Store.demo) { await Store.connect(); Store.sync().catch(() => {}); } else Store.setStatus('auth'); }
+    else showConnect();
+  } catch (err) {
+    screen(`<p class="warn">${esc(err.message)}</p><button class="btn primary" data-act="reload">Neu laden</button>`);
+  }
+})();

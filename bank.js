@@ -1,0 +1,271 @@
+'use strict';
+/*
+ * Kontoauszug-Import (CSV) – erkennt die Exporte deutscher Banken automatisch
+ * (Sparkasse, ING, DKB, Volksbank/Raiffeisen, comdirect, Commerzbank, Postbank, N26 …)
+ * und schlägt Kategorien vor (gelernte Regeln > Verträge > Stichwörter).
+ */
+
+/* ---------- Datei lesen ---------- */
+function decodeBankFile(buf) {
+  const u8 = new Uint8Array(buf);
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(u8); }
+  catch { text = new TextDecoder('windows-1252').decode(u8); }
+  return text.replace(/^﻿/, '');
+}
+function parseCsv(text, delim) {
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; }
+      else cur += c;
+    } else if (c === '"') q = true;
+    else if (c === delim) { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cur); rows.push(row); row = []; cur = '';
+    } else cur += c;
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows.map(r => r.map(x => x.trim()));
+}
+function detectDelimiter(text) {
+  const sample = text.split(/\r?\n/).slice(0, 40).join('\n');
+  const count = d => (sample.match(new RegExp(d === '\t' ? '\\t' : '\\' + d, 'g')) || []).length;
+  return [';', ',', '\t'].sort((a, b) => count(b) - count(a))[0];
+}
+
+/* ---------- Spalten erkennen ---------- */
+const nh = s => String(s).toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^a-z0-9*]/g, '');
+const COLUMN_RULES = {
+  date: [/^buchungstag$/, /^buchungsdatum$/, /^buchung$/, /^datum$/, /^date$/, /^buchungstagdatum/, /^wertstellung/, /^valuta/],
+  amount: [/^betrag(eur|euro|€)?$/, /^umsatz(ineur|eur)?$/, /^brutto$/, /^gross$/, /^amount$/, /^betrag/, /^umsatz/, /^amount/, /^netto$/, /^net$/],
+  debit: [/^soll$/, /^belastung/, /^ausgang/],
+  credit: [/^haben$/, /^gutschrift/, /^eingang/],
+  sign: [/^sollhaben$/, /^sh$/],
+  payer: [/zahlungspflichtig/],
+  payee: [/zahlungsempfaenger/],
+  name: [/beguenstigterzahlungspflichtiger/, /namezahlungsbeteiligter/, /auftraggeberempfaenger/, /^name$/, /zahlungsbeteiligter/, /empfaenger/, /auftraggeber/, /gegenpartei/, /payee/, /beguenstigter/],
+  purpose: [/verwendungszweck/, /^zweck/, /^reference/, /^beschreibung/, /^betreff$/, /^subject$/, /^artikelbezeichnung/, /^itemtitle/, /^hinweis$/, /^note$/],
+  text: [/^buchungstext$/, /^vorgang$/, /^umsatzart$/, /^umsatztyp$/, /^buchungsart$/, /^transaktionstyp/, /^typ$/, /^type$/],
+  status: [/^status$/],
+  currency: [/^waehrung$/, /^currency$/],
+  txid: [/^transaktionscode$/, /^transactionid$/],
+};
+const EXCLUDE = {
+  amount: /saldo|ursprung|auslagen|fremdwaehrung|kontostand|gebuehr|versand|versicherung|steuer|shipping|insurance|tax/,
+  name: /email|adresse|iban|konto|bic|code/, payer: /email|adresse|iban|konto|bic/, payee: /email|adresse|iban|konto|bic/,
+};
+function findColumns(header) {
+  const h = header.map(nh), used = new Set(), cols = {};
+  for (const [key, patterns] of Object.entries(COLUMN_RULES)) {
+    for (const p of patterns) {
+      const i = h.findIndex((x, j) => !used.has(j) && p.test(x) && !(EXCLUDE[key] && EXCLUDE[key].test(x)));
+      if (i >= 0) { cols[key] = i; used.add(i); break; }
+    }
+  }
+  return cols;
+}
+function parseDate(s) {
+  s = String(s || '').trim();
+  let m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/);
+  if (m) { const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]); return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; }
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+  return null;
+}
+function parseAmount(s) {
+  let t = String(s || '').replace(/[€\s ]|EUR/gi, '');
+  if (!t) return null;
+  let neg = false;
+  if (/^\(.*\)$/.test(t)) { neg = true; t = t.slice(1, -1); }
+  if (/-$/.test(t)) { neg = true; t = t.slice(0, -1); }
+  if (/,\d{1,2}$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');      // 1.234,56
+  else if (/\.\d{1,2}$/.test(t)) t = t.replace(/,/g, '');                   // 1,234.56
+  else t = t.replace(/[.,]/g, '');
+  const n = Number(t);
+  if (!Number.isFinite(n)) return null;
+  return Math.round(n * 100) * (neg ? -1 : 1);
+}
+
+/* Liest eine CSV-Datei und liefert { header, rows, cols, delim } */
+function readStatement(text, colsOverride) {
+  const delim = detectDelimiter(text);
+  const all = parseCsv(text, delim).filter(r => r.some(x => x !== ''));
+  let hi = -1, cols = null;
+  for (let i = 0; i < Math.min(all.length, 40); i++) {
+    const c = findColumns(all[i]);
+    if (c.date !== undefined && (c.amount !== undefined || c.debit !== undefined)) { hi = i; cols = c; break; }
+  }
+  if (hi < 0) throw new Error('Keine Kopfzeile mit Datum und Betrag gefunden. Ist das ein CSV-Export deiner Bank?');
+  const header = all[hi];
+  if (colsOverride) cols = { ...cols, ...colsOverride };
+  const source = cols.txid !== undefined || /paypal/i.test(all.slice(0, hi + 1).flat().join(' ')) ? 'paypal' : 'bank';
+  return { header, data: all.slice(hi + 1), cols, delim, source };
+}
+function statementRows(st) {
+  const { data, cols } = st, out = [];
+  const get = (r, k) => cols[k] !== undefined && cols[k] !== -1 ? (r[cols[k]] || '') : '';
+  for (const r of data) {
+    const date = parseDate(get(r, 'date'));
+    if (!date) continue;
+    let amount = cols.amount !== undefined && cols.amount !== -1 ? parseAmount(get(r, 'amount')) : null;
+    if (amount === null && (cols.debit !== undefined || cols.credit !== undefined)) {
+      const d = parseAmount(get(r, 'debit')), c = parseAmount(get(r, 'credit'));
+      amount = c ? Math.abs(c) : d ? -Math.abs(d) : null;
+    }
+    if (amount === null || amount === 0) continue;
+    if (/vorgemerkt|ausstehend|pending|storniert|abgelehnt|denied|reversed|canceled|cancelled/i.test(get(r, 'status'))) continue;
+    const cur = get(r, 'currency').trim().toUpperCase();
+    if (cur && cur !== 'EUR' && cur !== '€') continue;
+    const sign = get(r, 'sign').trim().toUpperCase();
+    if (sign === 'S' && amount > 0) amount = -amount;
+    if (sign === 'H' && amount < 0) amount = -amount;
+    let name = get(r, 'name');
+    if (cols.payer !== undefined || cols.payee !== undefined) name = (amount < 0 ? get(r, 'payee') : get(r, 'payer')) || get(r, 'payee') || get(r, 'payer') || name;
+    let purpose = get(r, 'purpose');
+    const text = get(r, 'text');
+    if (!name && text) { // comdirect u. a.: Name steckt im Buchungstext
+      const m = text.match(/(?:Auftraggeber|Empfänger|Empfaenger):\s*(.+?)(?:\s+Buchungstext:|$)/i);
+      name = m ? m[1] : '';
+      if (!purpose) purpose = text.replace(/^.*Buchungstext:\s*/i, '');
+    }
+    const row = { date, amountCents: amount, name: name.replace(/\s+/g, ' ').trim(), purpose: purpose.replace(/\s+/g, ' ').trim(), text: text.trim(), src: st.source || 'bank' };
+    // PayPal: Auf-/Abbuchungen vom Bankkonto sind nur Umbuchungen (stehen schon im Bank-Auszug)
+    if (row.src === 'paypal' && PAYPAL_TRANSFER.test(`${row.text} ${row.name}`)) row.transfer = true;
+    if (row.src === 'bank' && /paypal/i.test(row.name)) row.viaPaypal = true;
+    out.push(row);
+  }
+  return out;
+}
+
+const PAYPAL_TRANSFER = /bankgutschrift|bankeinzahlung|einzahlung|abbuchung|auszahlung auf|bank deposit|withdrawal|transfer to bank|waehrungsumrechnung|währungsumrechnung|currency conversion|kartenbestaetigung|kartenbestätigung|autorisierung|authorization|allgemeine (abbuchung|gutschrift)|guthabenaufladung/i;
+
+/* ---------- Text aus Screenshot (über Live Text / Google Lens kopiert) ---------- */
+const MONTHS = { jan: 1, januar: 1, feb: 2, februar: 2, mrz: 3, maer: 3, märz: 3, maerz: 3, mar: 3, apr: 4, april: 4, mai: 5, jun: 6, juni: 6, jul: 7, juli: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9, okt: 10, oktober: 10, nov: 11, november: 11, dez: 12, dezember: 12 };
+function pastedDate(line, ref) {
+  const l = line.toLowerCase().trim();
+  const y0 = ref.getFullYear();
+  const ymd = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const back = (m, d) => { let y = y0; if (new Date(y, m - 1, d) > ref) y--; return ymd(y, m, d); }; // ohne Jahr: letzte 12 Monate
+  if (/^(heute|today)\b/.test(l)) return ymd(y0, ref.getMonth() + 1, ref.getDate());
+  if (/^(gestern|yesterday)\b/.test(l)) { const d = new Date(ref); d.setDate(d.getDate() - 1); return ymd(d.getFullYear(), d.getMonth() + 1, d.getDate()); }
+  let m = l.match(/(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?!\d)/);
+  if (m) { const d = +m[1], mo = +m[2]; if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return m[3] ? ymd(m[3].length === 2 ? 2000 + +m[3] : +m[3], mo, d) : back(mo, d); }
+  m = l.match(/(\d{1,2})\.?\s+([a-zäö]{3,9})\.?(?:\s+(\d{4}))?/);
+  if (m && MONTHS[m[2]]) { const d = +m[1]; return m[3] ? ymd(+m[3], MONTHS[m[2]], d) : back(MONTHS[m[2]], d); }
+  return null;
+}
+const AMOUNT_RE = /([+\-−–]\s?)?(\d{1,3}(?:[.\s]\d{3})*|\d+),(\d{2})\s?(€|eur)?/i;
+function parsePastedText(text, ref = new Date()) {
+  const lines = text.split(/\r?\n/).map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const out = []; let curDate = null, buf = [];
+  for (const line of lines) {
+    if (/kontostand|saldo|verfügbar|verfuegbar|guthaben|dispo|kreditrahmen|balance/i.test(line)) { buf = []; continue; }
+    const am = line.match(AMOUNT_RE);
+    const dt = pastedDate(line, ref);
+    if (!am) {
+      if (dt && line.replace(/[\d.,\s]|heute|gestern|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|mo|di|mi|do|fr|sa|so|[a-zäö]+\.?/gi, '').length === 0 && line.length < 30) { curDate = dt; buf = []; continue; }
+      if (dt && line.length < 30) { curDate = dt; continue; }
+      buf.push(line); continue;
+    }
+    const sign = (am[1] || '').trim();
+    let cents = Number(am[2].replace(/[.\s]/g, '')) * 100 + Number(am[3]);
+    const signed = sign !== '';
+    if (!sign || /[\-−–]/.test(sign)) cents = -cents;
+    const before = line.slice(0, am.index).replace(/[\s|·•]+$/, '').trim();
+    const parts = [...buf, before].filter(x => x && !AMOUNT_RE.test(x) && !/^(lastschrift|kartenzahlung|überweisung|ueberweisung|gutschrift|dauerauftrag|zahlung|payment|abgeschlossen|completed)$/i.test(x));
+    const date = dt || buf.map(b => pastedDate(b, ref)).find(Boolean) || curDate || pastedDate('heute', ref);
+    const name = (parts.find(p => !pastedDate(p, ref)) || '').slice(0, 80);
+    const purpose = parts.filter(p => p !== name && !pastedDate(p, ref)).join(' · ').slice(0, 200);
+    out.push({ date, amountCents: cents, name, purpose, text: buf.join(' '), src: 'text', unsigned: !signed });
+    buf = [];
+  }
+  return out;
+}
+
+/* ---------- Duplikate ---------- */
+const nk = s => String(s || '').toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
+const importKey = r => `${r.date}|${r.amountCents}|${nk(r.name).slice(0, 40)}|${nk(r.purpose).slice(0, 60)}`;
+function markDuplicates(rows, existing) {
+  const have = new Map();
+  for (const m of existing) if (m.imp) { const base = m.imp.replace(/#\d+$/, ''); have.set(base, (have.get(base) || 0) + 1); }
+  const seen = new Map();
+  for (const r of rows) {
+    const base = importKey(r), n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    r.imp = `${base}#${n}`;
+    r.dup = (have.get(base) || 0) >= n;
+  }
+  return rows;
+}
+
+/* ---------- Kategorien ---------- */
+const KEYWORDS = [
+  // Einnahmen
+  ['Gehalt', /\b(gehalt|lohn|bezuege|bezüge|entgelt|salary)\b/i, 1],
+  ['Kindergeld', /kindergeld|familienkasse/i, 1],
+  ['Erstattung', /erstattung|rueckzahlung|rückzahlung|retoure|refund|finanzamt/i, 1],
+  // Ausgaben
+  ['Lebensmittel', /\b(rewe|edeka|aldi|lidl|netto|penny|kaufland|norma|globus|tegut|denn'?s|alnatura|bio company|marktkauf|hit markt|baecker|bäcker|backhaus|metzger)\b/i, -1],
+  ['Auto & Mobilität', /\b(aral|shell|esso|total|jet|agip|eni|avia|tankstelle|db vertrieb|deutsche bahn|bahn\.de|flixbus|mvg|vgn|rvv|vrr|parken|parkhaus|apcoa|adac|kfz|werkstatt|atu|leasing|tesla|ladestation)\b/i, -1],
+  ['Wohnen', /\b(miete|vermieter|hausverwaltung|nebenkosten|stadtwerke|strom|gas|wasser|e\.on|eon|vattenfall|enbw|rundfunk|ard zdf|ikea|obi|bauhaus|hornbach|toom|hagebau)\b/i, -1],
+  ['Versicherungen', /versicherung|\b(huk|allianz|ergo|axa|generali|r\+v|devk|lvm|debeka|mvk|cosmos|signal iduna|wgv|hanse ?merkur|barmenia)\b/i, -1],
+  ['Gesundheit', /apothek|zahnarzt|arztpraxis|physiotherap|krankenhaus|klinik/i, -1],
+  ['Gesundheit', /\b(apotheke|arzt|praxis|zahnarzt|klinik|krankenhaus|optik|fielmann|dm|rossmann|mueller|müller drogerie|physio)\b/i, -1],
+  ['Handy & Internet', /\b(telekom|vodafone|o2|telefonica|1&1|1und1|congstar|aldi talk|fraenk|freenet|unitymedia|pyur|netcologne|m-net)\b/i, -1],
+  ['Kind', /\b(kita|kindergarten|krippe|schule|hort|mytoys|kinder)\b/i, -1],
+  ['Kleidung', /\b(zalando|h&m|c&a|primark|zara|about you|deichmann|snipes|kik|tk ?maxx|peek)\b/i, -1],
+  ['Freizeit', /\b(netflix|spotify|disney|dazn|sky|amazon prime|prime video|youtube|apple\.com\/bill|playstation|steam|kino|cinema|fitness|mcfit|clever fit|tennis|restaurant|lieferando|wolt|mcdonald|burger king|starbucks|cafe)\b/i, -1],
+  ['Urlaub', /\b(booking\.com|airbnb|expedia|lufthansa|ryanair|eurowings|condor|tui|hotel)\b/i, -1],
+  ['Sparen', /\b(sparplan|tagesgeld|depot|trade republic|scalable|comdirect depot|sparkonto|bausparen|etf)\b/i, -1],
+  ['Bargeld', /\b(geldautomat|bargeld|atm|auszahlung|cash)\b/i, -1],
+];
+function suggestCategory(r, rules, contracts) {
+  const hay = `${r.name} ${r.purpose} ${r.text || ''}`;
+  const lower = nk(hay);
+  const isIn = r.amountCents > 0;
+  const fits = cat => MONEY_IN.includes(cat) === isIn;
+  // 1. eigene, gelernte Regeln (längste Übereinstimmung zuerst)
+  const own = [...rules].sort((a, b) => b.match.length - a.match.length).find(x => x.match && lower.includes(nk(x.match)) && fits(x.category));
+  if (own) return { category: own.category, why: 'Regel' };
+  // 2. eigene Verträge (z. B. MVK -> Versicherungen)
+  if (!isIn) for (const c of contracts) {
+    const key = nk(c.company) || nk(c.name);
+    if (key.length >= 3 && lower.includes(key)) {
+      const cat = c.category === 'versicherung' ? 'Versicherungen' : c.category === 'wohnen' ? 'Wohnen' : null;
+      if (cat) return { category: cat, why: 'Vertrag' };
+    }
+  }
+  // 3. bekannte Stichwörter
+  for (const [cat, re, sign] of KEYWORDS) if ((sign > 0) === isIn && re.test(hay)) return { category: cat, why: 'Stichwort' };
+  return { category: isIn ? 'Sonstige Einnahme' : 'Sonstiges', why: '' };
+}
+
+/* ---------- Steuer-Vorschläge (nur Ausgaben) ----------
+ * Hinweis: nur Vorschläge – ob und in welcher Höhe etwas absetzbar ist, entscheidet das Finanzamt.
+ */
+const TAX_KEYWORDS = [
+  ['spenden', /spende|donation|\b(unicef|caritas|diakonie|drk|rotes kreuz|aerzte ohne grenzen|ärzte ohne grenzen|misereor|brot fuer die welt|brot für die welt|welthungerhilfe|sos[- ]kinderdorf|greenpeace|wwf|nabu|amnesty|islamic relief|moschee|kirchengemeinde)\b/i],
+  ['wk_sonst', /\b(gewerkschaft|ver\.?di|ig metall|igbce|gew|dbb|kontofuehrung|kontoführung|kontofuehrungsentgelt)\b/i],
+  ['kinderbetreuung', /\b(kita|kindertagesstaette|kindertagesstätte|kindergarten|krippe|hort|tagesmutter|tagesvater|kinderbetreuung|ogs|mittagsbetreuung)\b/i],
+  ['haushalt', /\b(handwerker|schornsteinfeger|kaminkehrer|hausmeister|gebaeudereinigung|gebäudereinigung|reinigungsservice|gartenpflege|winterdienst|elektro|sanitaer|sanitär|installateur|maler|fliesen|rohrreinigung|helpling|putzhilfe)\b/i],
+  ['krankheit', /apotheke|arztpraxis|praxis dr|dr\.? med|zahnarzt|zahnaerzt|kieferorthop|physiotherap|krankengymnast|heilpraktiker|klinik|krankenhaus|\boptik|fielmann|hoergeraet|hörgerät|zuzahlung/i],
+  ['wk_fortbildung', /\b(seminar|schulung|weiterbildung|fortbildung|zertifizierung|pruefungsgebuehr|prüfungsgebühr|udemy|coursera|linkedin learning|ihk|tuev akademie|tüv akademie|comptia|microsoft learn|pearson vue)\b/i],
+  ['wk_arbeitsmittel', /\b(notebooksbilliger|cyberport|alternate|mindfactory|conrad|reichelt|fachbuch|fachliteratur|heise|c't|microsoft 365|office 365|adobe|jetbrains)\b/i],
+  ['vorsorge', /\b(haftpflicht|unfallversicherung|berufsunfaehig|berufsunfähig|risikolebens|lebensversicherung|rentenversicherung|riester|ruerup|rürup|basisrente|pflegezusatz|krankenzusatz|zahnzusatz|kfz-?versicherung|autoversicherung)\b/i],
+];
+function suggestTax(r, contracts) {
+  if (r.amountCents >= 0) return null;
+  const hay = `${r.name} ${r.purpose} ${r.text || ''}`;
+  for (const [key, re] of TAX_KEYWORDS) if (re.test(hay)) return key;
+  const lower = nk(hay);
+  for (const c of contracts || []) {
+    const k = nk(c.company) || nk(c.name);
+    if (c.category === 'versicherung' && k.length >= 3 && lower.includes(k)) return 'vorsorge';
+  }
+  return null;
+}
