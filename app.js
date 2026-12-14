@@ -1155,6 +1155,10 @@ document.addEventListener('click', async e => {
       const x = byId('sales', b.dataset.id), txt = saleText(x);
       try { await navigator.clipboard.writeText(txt); toast('Anzeigentext kopiert 📋'); } catch { prompt('Text kopieren:', txt); }
     }
+    else if (a === 'elsterTick') {
+      const id = 'elsterDone' + b.dataset.year, m = { ...metaGet(id, {}) }; m[b.dataset.key] = !m[b.dataset.key];
+      Store.save('meta', { id, value: m }); S = Store.state; const keep = window.scrollY; route(); window.scrollTo(0, keep);
+    }
     else if (a === 'dueDone') {
       const { col, id, date } = b.dataset, x = byId(col, id); if (!x) return;
       b.textContent = '☑';
@@ -1340,22 +1344,22 @@ function elsterChecks(y) {
   const T = S.tax.filter(t => t.year === y), v = metaGet('elster' + y, {});
   const hasDoc = re => T.some(t => re.test(t.title) && S.docs.some(d => d.taxId === t.id));
   const acc = new Set(S.money.map(m => m.acct));
+  const man = metaGet('elsterDone' + y, {});
   return [
     { ok: S.docs.some(d => /lohnsteuer/i.test(d.name || '')) || T.some(t => t.category === 'nachweis' && /lohnsteuer/i.test(t.title)), txt: 'Lohnsteuerbescheinigung (kommt im Februar vom Arbeitgeber)' },
     { ok: !!v.kmNbg, txt: 'Kilometer Wohnung Nürnberg → Büro eintragen' },
     { ok: v.off1 !== undefined && v.off2 !== undefined, txt: 'Urlaubs-/Krankheitstage eintragen' },
     { ok: hasDoc(/^Kita/), txt: 'Kita-Jahresbescheinigungen (BRK + Kitea) anhängen' },
     { ok: hasDoc(/^Schreibtisch/), txt: 'Amazon-Rechnung Schreibtisch anhängen' },
-    { ok: hasDoc(/^Umzug/), txt: 'Umzugsrechnung Home2Home anhängen' },
     { ok: [...acc].some(a => /commerzbank/i.test(a || '')), txt: 'Commerzbank-Kontoauszüge hochladen' },
     { ok: !T.some(t => !t.amountCents && !/kitafino/i.test(t.title)), txt: 'Alle Einträge haben einen Betrag' },
     { ok: !taxSuggestions(y).length, txt: 'Vorschläge aus Kontoauszügen geprüft' },
-  ];
+  ].map(x => ({ ...x, key: x.txt.slice(0, 30), ok: x.ok || !!man[x.txt.slice(0, 30)] }));
 }
 function elsterCard(y) {
   const c = elsterChecks(y), done = c.filter(x => x.ok).length, v = metaGet('elster' + y, {});
   return `<section class="card"><div class="split"><h2>Checkliste ELSTER ${y}</h2><b>${done}/${c.length}</b></div><div class="prog"><i style="width:${Math.round(done / c.length * 100)}%"></i></div>
-    <ul class="checks">${c.map(x => `<li class="${x.ok ? 'ok' : ''}">${x.ok ? '✅' : '⬜'} ${esc(x.txt)}</li>`).join('')}</ul>
+    <ul class="checks">${c.map(x => `<li class="${x.ok ? 'ok' : ''}"><button class="check" data-act="elsterTick" data-year="${y}" data-key="${esc(x.key)}">${x.ok ? '☑' : '☐'}</button> ${esc(x.txt)}</li>`).join('')}</ul><small class="muted">Antippen = erledigt / nicht erledigt</small>
     <details ${v.kmNbg ? '' : 'open'}><summary>Fahrten & Homeoffice berechnen</summary><form class="form" data-elster="${y}">
       <label class="field"><span>km einfach: Wohnung Nürnberg → Büro</span><input name="kmNbg" inputmode="decimal" value="${v.kmNbg || ''}" placeholder="z. B. 6"></label>
       <label class="field"><span>km einfach: Regensburg → Büro</span><input name="kmRgb" inputmode="decimal" value="${v.kmRgb || 105}"></label>
