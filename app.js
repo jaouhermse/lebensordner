@@ -101,6 +101,35 @@ function relDay(d) {
 const byId = (col, id) => S[col].find(x => x.id === id);
 const opts = (map, sel) => Object.entries(map).map(([k, v]) => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(Array.isArray(v) ? v[0] : v)}</option>`).join('');
 
+/* ---------- Updates ---------- */
+const APP_VER = Number((document.querySelector('script[src*="app.js?v="]')?.src.match(/v=(\d+)/) || [])[1] || 0);
+async function latestVer() {
+  const t = await (await fetch('index.html?check=' + Date.now(), { cache: 'no-store' })).text();
+  return Number((t.match(/app\.js\?v=(\d+)/) || [])[1] || 0);
+}
+async function appUpdate(force) {
+  try {
+    const v = await latestVer();
+    if (!force && v <= APP_VER) return toast(`Du hast schon die neueste Version (v${APP_VER}) ✅`);
+    toast('Neue Version wird geladen …');
+    if ('serviceWorker' in navigator) { const r = await navigator.serviceWorker.getRegistration(); await r?.update().catch(() => {}); }
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+    location.replace(location.pathname + '?v=' + (v || Date.now()) + location.hash);
+  } catch { toast('Keine Verbindung – später nochmal versuchen', true); }
+}
+async function checkUpdate() {
+  try {
+    const v = await latestVer();
+    if (v > APP_VER && !document.querySelector('.updbar')) {
+      window.__newVer = v;
+      const b = document.createElement('button');
+      b.className = 'updbar'; b.dataset.act = 'appUpdate'; b.textContent = `🔄 Neue Version v${v} – tippen zum Aktualisieren`;
+      document.body.appendChild(b);
+    }
+  } catch { /* offline */ }
+}
+setTimeout(checkUpdate, 4000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
 function toast(msg, err) {
   document.querySelectorAll('.toast').forEach(x => x.remove());
   const t = document.createElement('div');
@@ -781,6 +810,8 @@ function vSettings() {
       <p class="muted">Termine, Fristen, Kündigungsfristen und Schaden-Nachfragen stehen automatisch im Kalender <b>„Mein Leben“</b> in deinem Google Kalender – mit Erinnerung. Auf dem iPhone: Einstellungen → Kalender → Accounts → Google hinzufügen, dann erscheint er auch dort.</p>
       <p class="small">${Store.demo ? 'Im Demo-Modus nicht verfügbar.' : Store.calStatus === 'ok' ? '✅ Kalender ist abgeglichen' : Store.calStatus ? '⚠️ ' + esc(Store.calStatus) : 'Wird beim nächsten Abgleich eingerichtet.'}</p>
       <div class="row"><button class="btn primary" data-act="calSync">📅 Jetzt abgleichen</button><button class="btn small" data-act="exportIcs">Kalenderdatei (.ics)</button></div></section>
+    <section class="card"><h2>🔄 App-Version</h2><p class="small">Installiert: <b>v${APP_VER}</b>${window.__newVer > APP_VER ? ` · <b class="pos">neu: v${window.__newVer}</b>` : ''}</p>
+      <div class="row"><button class="btn primary" data-act="appUpdate">🔄 Neue Version laden</button></div><p class="muted small">Gilt für die Android-App (APK), iPhone und Browser. Deine Daten bleiben erhalten.</p></section>
     <section class="card"><h2>💾 Backup</h2><p class="muted small">Alle Daten (Verträge, Geld, Steuer, Sparen, Schulden, Verkauf …) als verschlüsselte Datei – z. B. auf USB-Stick oder NAS. Öffnen nur mit deinem Passwort. Dateien/Fotos sind nicht enthalten (die liegen verschlüsselt in Google Drive).</p>
       <div class="row"><button class="btn primary" data-act="backupOut">💾 Backup herunterladen</button><label class="btn">♻️ Backup einspielen<input class="vh" type="file" accept=".enc,application/octet-stream" data-backupin></label></div></section>
     <section class="card"><h2>🔒 App-Sperre</h2><p class="muted small">Sperrt die App, wenn sie ${LOCK_MIN} Minuten im Hintergrund war. Entsperren mit PIN${window.PublicKeyCredential ? ' oder Face-ID/Fingerabdruck' : ''}. Gilt nur für dieses Gerät.</p>
@@ -1359,6 +1390,7 @@ document.addEventListener('click', async e => {
       if (!confirm('Sparziel löschen?')) return;
       Store.save('meta', { id: 'goals', value: metaGet('goals', []).filter(g => g.id !== b.dataset.id) }); S = Store.state; route();
     }
+    else if (a === 'appUpdate') appUpdate(b.classList.contains('updbar'));
     else if (a === 'sortSet') sortApply(b.dataset.ids.split(','), b.dataset.name, b.dataset.v);
     else if (a === 'sortUndo') {
       if (!lastSort) return;
