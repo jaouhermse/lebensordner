@@ -173,7 +173,7 @@ const GoogleDrive = {
   async update(id, bytes) {
     return (await this.req(`${this.UP}/files/${id}?uploadType=media&fields=id,version`, { method: 'PATCH', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes })).json();
   },
-  async meta(id) { return (await this.req(`${this.API}/files/${id}?fields=id,version`)).json(); },
+  async meta(id) { return (await this.req(`${this.API}/files/${id}?fields=id,version,trashed`)).json(); },
   async download(id) { return new Uint8Array(await (await this.req(`${this.API}/files/${id}?alt=media`)).arrayBuffer()); },
   async trash(id) { await this.req(`${this.API}/files/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }); },
   async copy(id, name, parent) { return (await this.req(`${this.API}/files/${id}/copy?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, parents: [parent] }) })).json(); },
@@ -435,7 +435,11 @@ const Store = {
             const r = await this.B.create('data.enc', this.ids.root, await this.encState());
             this.ids.data = r.id; this.version = r.version; await idb.set('ids', this.ids);
           }
-          const meta = await this.B.meta(this.ids.data);
+          let meta = await this.B.meta(this.ids.data);
+          if (meta.trashed) {   // Datei wurde im Papierkorb gelandet → aktuelle data.enc suchen, nie in eine gelöschte schreiben
+            const f = await this.B.find('data.enc', this.ids.root);
+            if (f && f.id !== this.ids.data) { this.ids.data = f.id; this.version = null; await idb.set('ids', this.ids); meta = await this.B.meta(f.id); force = true; }
+          }
           if (force || meta.version !== this.version) {
             const remote = JSON.parse(dec8.decode(await aesDecrypt(this.dek, await this.B.download(this.ids.data))));
             this.state = this.dirty ? merge(this.state, remote) : merge(remote, emptyState());
