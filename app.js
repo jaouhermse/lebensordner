@@ -198,6 +198,8 @@ const SPECS = {
     { k: 'soldDate', label: 'Verkauft am', t: 'date' },
     { k: 'cash', label: 'Bar bezahlt (wird unter Geld → Bargeld gebucht)', t: 'check' },
     { k: 'buyer', label: 'Käufer / Plattform' },
+    { k: 'debtId', label: 'Bei Verkauf: Anteil geht an Schuld', t: 'select', o: v => ['', ...metaGet('debts', []).filter(d => d.dir !== 'mir')].map(d => `<option value="${d ? esc(d.id) : ''}" ${(d ? d.id : '') === (v || '') ? 'selected' : ''}>${d ? esc(d.person) : '– keine –'}</option>`).join('') },
+    { k: 'debtPct', label: '… so viel % vom ganzen Verkaufspreis', t: 'number' },
   ],
   tax: () => [
     { k: 'title', label: 'Bezeichnung', req: true, ph: 'z. B. Laptop für die Arbeit' },
@@ -1081,6 +1083,7 @@ document.addEventListener('submit', async e => {
     if (col === 'contracts') item.category = CONTRACT_TYPES[item.type]?.[1] || 'sonstiges';
     const old = id ? byId(col, id) : null;
     const saved = Store.save(col, id ? { ...old, ...item, id } : item);
+    if (col === 'sales') { saleDebtSync(saved); if (saved.debtId) localStorage.setItem('lo_saledebt', saved.debtId); }
     if (col === 'sales' && saved.status === 'verkauft' && saved.cash && saved.soldCents && !saved.moneyId) {
       const m = Store.save('money', { date: saved.soldDate || today(), amountCents: saved.soldCents, category: 'Verkauf', note: saved.title.slice(0, 80), name: saved.buyer || 'Barverkauf', purpose: saved.title, acct: 'Bargeld', src: 'bar' });
       Store.save('sales', { ...saved, moneyId: m.id }); toast('Barverkauf unter Geld → Bargeld gebucht');
@@ -1385,6 +1388,7 @@ document.addEventListener('click', async e => {
       await Store.removeDoc(b.dataset.id); toast('Gelöscht'); reload();
     } else if (a === 'delItem') {
       if (!confirm('Wirklich löschen?')) return;
+      if (b.dataset.col === 'sales') saleDebtSync({ id: b.dataset.id });
       Store.remove(b.dataset.col, b.dataset.id); toast('Gelöscht');
       S = Store.state; go(b.dataset.col === 'claims' ? '#/vertraege' : b.dataset.back);
     } else if (a === 'logout') {
@@ -1630,13 +1634,26 @@ function vSales(_, q) {
     ${partnerCard(all)}
     ${(() => { const s = all.filter(x => x.status === 'verkauft'); const withBuy = s.filter(x => x.buyCents); const g = s.reduce((t, x) => t + saleProfit(x), 0); const lager = all.filter(x => x.status === 'lager'); return `<section class="card grid3"><div><small>Gewinn (nach Einkauf & Anteilen)</small><b class="${g < 0 ? 'neg' : 'pos'}">${eur(g)}</b></div><div><small>Einkauf erfasst</small><b>${withBuy.length}/${s.length}</b></div><div><small>📦 Im Lager</small><b>${lager.length} · ${eur(lager.reduce((t, x) => t + (x.buyCents || 0), 0))}</b></div></section>`; })()}
     <div class="chips">${['aktiv', 'lager', 'verkauft', 'alle'].map(k => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${{ aktiv: 'Im Verkauf', lager: '📦 Lager', verkauft: 'Verkauft', alle: 'Alle' }[k]}</a>`).join('')}</div>
-    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.partner ? ' · 50 % ' + esc(x.partner) : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
+    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.partner ? ' · 50 % ' + esc(x.partner) : ''}${x.debtId ? ` · ${x.debtPct ?? 40} % → ${esc(metaGet('debts', []).find(d => d.id === x.debtId)?.person || 'Schuld')}${saleDebtCents(x) ? ' (' + eur(saleDebtCents(x)) + ')' : ''}` : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
     <p class="muted pad small">Tipp: Bei „Preis prüfen“ siehst du, wofür gleiche Geräte bei eBay wirklich verkauft wurden. Einnahmen aus gelegentlichen privaten Verkäufen sind in der Regel steuerfrei (Ausnahmen z. B. bei Verkauf innerhalb eines Jahres nach Kauf über der Freigrenze) – im Zweifel prüfen.</p>`,
     after: hydrateThumbs,
   };
 }
+// Verkauft → X % (Standard 40 %) vom ganzen Verkaufspreis als Zahlung auf die gewählte Schuld buchen
+const saleDebtCents = x => x.status === 'verkauft' && x.debtId && x.soldCents ? Math.round(x.soldCents * (x.debtPct ?? 40) / 100) : 0;
+function saleDebtSync(x) {
+  const want = saleDebtCents(x);
+  let changed = false;
+  const list = metaGet('debts', []).map(d => {
+    const keep = (d.pays || []).filter(p => p.sale !== x.id);
+    if (keep.length !== (d.pays || []).length) changed = true;
+    if (want && d.id === x.debtId) { changed = true; return { ...d, pays: [...keep, { d: x.soldDate || today(), c: want, sale: x.id, note: (x.title || '').slice(0, 40) }] }; }
+    return { ...d, pays: keep };
+  });
+  if (changed) { Store.save('meta', { id: 'debts', value: list }); if (want) toast(`${eur(want)} (${x.debtPct ?? 40} %) als Tilgung gebucht`); }
+}
 function vSaleEdit(id) {
-  const x = id === 'neu' ? { status: 'entwurf', condition: 'gut', kind: 'laptop', pKa: true, pEbay: true } : byId('sales', id);
+  const x = id === 'neu' ? { status: 'entwurf', condition: 'gut', kind: 'laptop', pKa: true, pEbay: true, debtId: localStorage.getItem('lo_saledebt') || '', debtPct: 40 } : byId('sales', id);
   if (!x) return notFound();
   const tools = x.id ? `<section class="card"><h2>Preis prüfen</h2><div class="row wrap">
       <a class="btn small" target="_blank" rel="noopener" href="https://www.ebay.de/sch/i.html?_nkw=${saleQ(x)}&LH_Sold=1&LH_Complete=1">eBay: verkaufte Preise</a>
