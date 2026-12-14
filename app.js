@@ -56,7 +56,7 @@ const TAX_CATS = {
 };
 const TABS = [
   ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'],
-  ['geld', '💶', 'Geld'], ['sparen', '🐷', 'Sparen'], ['verkauf', '🏷️', 'Verkauf'], ['steuer', '🧾', 'Steuer'],
+  ['geld', '💶', 'Geld'], ['sparen', '🐷', 'Sparen'], ['schulden', '🤝', 'Schulden'], ['verkauf', '🏷️', 'Verkauf'], ['steuer', '🧾', 'Steuer'],
 ];
 
 /* ---------- Hilfen ---------- */
@@ -730,7 +730,7 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, schulden: vDebts,
 };
 const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer' };
 
@@ -873,6 +873,20 @@ async function afterConnect() {
 document.addEventListener('submit', async e => {
   const f = e.target;
   if (f.dataset.form === 'sales' && f.dataset.id === '') { /* neu: nach dem Speichern direkt zu Fotos */ setTimeout(() => { const n = S.sales[S.sales.length - 1]; if (n) go('#/verkauf-edit/' + n.id); }, 50); }
+  if (f.dataset.debt !== undefined) {
+    e.preventDefault();
+    const d = new FormData(f), list = [...metaGet('debts', [])];
+    const x = { id: f.dataset.debt || rid(), person: String(d.get('person') || '').trim(), dir: d.get('dir') === 'mir' ? 'mir' : 'ich', amount: Math.abs(parseEuro(String(d.get('amount') || '0'))) || 0, date: String(d.get('date') || today()), due: String(d.get('due') || ''), note: String(d.get('note') || '') };
+    if (!x.person || !x.amount) return toast('Person und Betrag eingeben', true);
+    const i = list.findIndex(y => y.id === x.id); if (i >= 0) list[i] = { ...list[i], ...x }; else list.push({ ...x, pays: [] });
+    Store.save('meta', { id: 'debts', value: list }); S = Store.state; toast('Gespeichert'); go('#/schulden'); return;
+  }
+  if (f.dataset.debtpay !== undefined) {
+    e.preventDefault();
+    const c = parseEuro(String(new FormData(f).get('amt') || '')); if (Number.isNaN(c) || !c) return toast('Betrag eingeben', true);
+    const list = metaGet('debts', []).map(x => x.id === f.dataset.debtpay ? { ...x, pays: [...(x.pays || []), { d: today(), c: Math.abs(c) }] } : x);
+    Store.save('meta', { id: 'debts', value: list }); S = Store.state; toast('Zahlung erfasst ✅'); route(); return;
+  }
   if (f.dataset.goal !== undefined) {
     e.preventDefault();
     const d = new FormData(f), goals = [...metaGet('goals', [])];
@@ -1170,6 +1184,10 @@ document.addEventListener('click', async e => {
     else if (a === 'saleText') {
       const x = byId('sales', b.dataset.id), txt = saleText(x);
       try { await navigator.clipboard.writeText(txt); toast('Anzeigentext kopiert 📋'); } catch { prompt('Text kopieren:', txt); }
+    }
+    else if (a === 'delDebt') {
+      if (!confirm('Eintrag löschen?')) return;
+      Store.save('meta', { id: 'debts', value: metaGet('debts', []).filter(x => x.id !== b.dataset.id) }); S = Store.state; route();
     }
     else if (a === 'taxPdf') {
       b.disabled = true; try { await taxPdf(Number(b.dataset.year), b.dataset.form); } catch (err) { toast('PDF: ' + err.message, true); } b.disabled = false;
@@ -1685,4 +1703,36 @@ function taxTipsCard(y) {
     <ul class="tiplist">${tips.map(([i, h, t]) => `<li><span>${esc(i)}</span><div><b>${esc(h)}</b><small>${esc(t)}</small></div></li>`).join('')}</ul>
     <form data-taxnotes="${y}" class="form"><label class="field"><span>📝 Eigene Notizen – damit ich nichts vergesse</span><textarea name="n" rows="4" placeholder="z. B. Brille gekauft, Fortbildung im März …">${esc(note)}</textarea></label><button class="btn small" type="submit">Speichern</button></form>
     <p class="muted small">Keine Steuerberatung – im Zweifel ELSTER-Hilfe oder Lohnsteuerhilfeverein fragen.</p></details>`;
+}
+
+/* ---------- Schulden: wem schulde ich was, wer schuldet mir ---------- */
+function vDebts(_, q) {
+  const list = metaGet('debts', []), edit = q.get('edit'), e = edit ? list.find(x => x.id === edit) || {} : null;
+  const rest = x => Math.max(0, (x.amount || 0) - (x.pays || []).reduce((s, p) => s + p.c, 0));
+  // automatisch: 50 %-Anteile aus Verkäufen
+  const auto = salePartners().map(p => ({ person: p, c: S.sales.filter(x => x.partner === p && x.status === 'verkauft' && !x.partnerPaid).reduce((s, x) => s + Math.round((x.soldCents || 0) / 2), 0) })).filter(x => x.c);
+  const ich = list.filter(x => x.dir !== 'mir' && rest(x)), mir = list.filter(x => x.dir === 'mir' && rest(x)), done = list.filter(x => !rest(x));
+  const sumIch = ich.reduce((s, x) => s + rest(x), 0) + auto.reduce((s, x) => s + x.c, 0), sumMir = mir.reduce((s, x) => s + rest(x), 0);
+  // pro Person zusammengefasst
+  const per = {}; for (const x of ich) per[x.person] = (per[x.person] || 0) - rest(x); for (const x of mir) per[x.person] = (per[x.person] || 0) + rest(x); for (const x of auto) per[x.person] = (per[x.person] || 0) - x.c;
+  const card = x => { const r = rest(x), paid = (x.amount || 0) - r; return `<section class="card"><div class="split"><h2>${x.dir === 'mir' ? '⬅️' : '➡️'} ${esc(x.person)}</h2><span><a class="icon" href="#/schulden?edit=${x.id}">✏️</a><button class="icon" data-act="delDebt" data-id="${x.id}">🗑️</button></span></div>
+    <div class="split"><b class="${x.dir === 'mir' ? 'pos' : 'neg'}">${eur(r)} offen</b><span class="muted">von ${eur(x.amount)}</span></div><div class="prog"><i style="width:${x.amount ? Math.round(paid / x.amount * 100) : 0}%"></i></div>
+    <small class="muted">${x.dir === 'mir' ? 'schuldet mir' : 'ich schulde'} · seit ${fd(x.date)}${x.due ? ` · fällig ${fd(x.due)}` : ''}${x.note ? ' · ' + esc(x.note) : ''}${(x.pays || []).length ? ` · ${x.pays.length} Zahlung(en): ${x.pays.map(p => fd(p.d).slice(0, 6) + ' ' + eur(p.c)).join(', ')}` : ''}</small>
+    ${r ? `<form class="row" data-debtpay="${x.id}"><input name="amt" inputmode="decimal" placeholder="Zahlung (€)" style="flex:1"><button class="btn small primary">${x.dir === 'mir' ? 'Erhalten' : 'Bezahlt'}</button></form>` : ''}</section>`; };
+  return {
+    title: 'Schulden',
+    body: `<section class="card grid2"><div><small>Ich schulde</small><b class="neg">${eur(sumIch)}</b></div><div><small>Mir schuldet man</small><b class="pos">${eur(sumMir)}</b></div></section>
+    ${Object.keys(per).length ? `<section class="card"><h2>Pro Person</h2><ul class="list">${Object.entries(per).sort((a, b) => a[1] - b[1]).map(([p, c]) => `<li><span class="grow"><b>${esc(p)}</b><small>${c < 0 ? 'du schuldest' : c > 0 ? 'schuldet dir' : 'ausgeglichen'}</small></span><span class="amt ${c < 0 ? 'neg' : 'pos'}">${eur(Math.abs(c))}</span></li>`).join('')}</ul></section>` : ''}
+    ${auto.length ? `<section class="card"><h2>🏷️ Aus Verkäufen (50 %)</h2><ul class="list">${auto.map(x => `<li><span class="grow"><b>${esc(x.person)}</b><small>Anteil verkaufter Geräte, noch nicht bezahlt</small></span><span class="amt neg">${eur(x.c)}</span></li>`).join('')}</ul><a class="small" href="#/verkauf">→ unter Verkauf als bezahlt markieren</a></section>` : ''}
+    ${ich.map(card).join('')}${mir.map(card).join('')}
+    <details class="card" ${e || !list.length ? 'open' : ''}><summary>${e?.id ? 'Bearbeiten' : '➕ Neue Schuld / Forderung'}</summary><form class="form" data-debt="${e?.id || ''}">
+      <div class="seg"><label><input type="radio" name="dir" value="ich" ${e?.dir !== 'mir' ? 'checked' : ''}><span>➡️ Ich schulde</span></label><label><input type="radio" name="dir" value="mir" ${e?.dir === 'mir' ? 'checked' : ''}><span>⬅️ Schuldet mir</span></label></div>
+      <label class="field"><span>Person</span><input name="person" list="debtppl" value="${esc(e?.person || '')}" required><datalist id="debtppl">${[...new Set([...list.map(x => x.person), ...salePartners()])].map(p => `<option value="${esc(p)}">`).join('')}</datalist></label>
+      <label class="field"><span>Betrag (€)</span><input name="amount" inputmode="decimal" value="${e?.amount ? (e.amount / 100).toFixed(2).replace('.', ',') : ''}" required></label>
+      <label class="field"><span>Seit</span><input name="date" type="date" value="${esc(e?.date || today())}"></label>
+      <label class="field"><span>Zurückzahlen bis (optional)</span><input name="due" type="date" value="${esc(e?.due || '')}"></label>
+      <label class="field"><span>Wofür / Notiz</span><input name="note" value="${esc(e?.note || '')}"></label>
+      <button class="btn primary" type="submit">Speichern</button></form></details>
+    ${done.length ? `<details class="card"><summary>✅ Erledigt (${done.length})</summary>${done.map(card).join('')}</details>` : ''}`,
+  };
 }
