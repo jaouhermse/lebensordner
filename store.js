@@ -122,6 +122,22 @@ const GoogleDrive = {
     return true;
   },
   connected() { return !!this.token && Date.now() < this.exp; },
+  // Gmail (nur lesen) – eigener Token, wird nur auf Wunsch angefragt
+  gmail: null, gmailExp: 0,
+  gmailConnect() {
+    return new Promise((res, rej) => {
+      const c = google.accounts.oauth2.initTokenClient({ client_id: window.LO_CONFIG.googleClientId, scope: 'https://www.googleapis.com/auth/gmail.readonly',
+        callback: r => { if (r.error) return rej(new Error('Google: ' + r.error)); this.gmail = r.access_token; this.gmailExp = Date.now() + (Number(r.expires_in) - 60) * 1000; res(); },
+        error_callback: e => rej(new Error(e?.type === 'popup_closed' ? 'Abgebrochen' : 'Gmail-Anmeldung fehlgeschlagen (Popup erlaubt?)')) });
+      c.requestAccessToken({ prompt: '' });
+    });
+  },
+  async gm(path) {
+    const r = await fetch('https://www.googleapis.com/gmail/v1/users/me/' + path, { headers: { Authorization: 'Bearer ' + this.gmail } });
+    if (r.status === 401) { this.gmail = null; throw new Error('Gmail: bitte neu verbinden'); }
+    if (!r.ok) throw new Error('Gmail-Fehler ' + r.status + (r.status === 403 ? ' – ist die Gmail-API im Google-Cloud-Projekt eingeschaltet?' : ''));
+    return r.json();
+  },
   disconnect() {
     if (this.token) try { google.accounts.oauth2.revoke(this.token, () => {}); } catch { /* egal */ }
     this.token = null; localStorage.removeItem('lo_gconsent');

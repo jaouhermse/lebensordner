@@ -604,7 +604,7 @@ function vTax(_, q) {
       ${missing ? `<p class="warn">⚠️ ${missing} Eintrag/Einträge ohne Beleg-Datei.</p>` : ''}
     </section>
     ${elsterCard(y)}
-    <div class="row quick"><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
+    <div class="row quick"><a class="btn primary" href="#/gmail-belege?j=${y}">📧 Rechnungen aus Gmail holen</a><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
     <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
       ${items.length ? `<button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button>` : ''}</div>
@@ -723,9 +723,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail,
 };
-const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf' };
+const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -1155,6 +1155,11 @@ document.addEventListener('click', async e => {
       const x = byId('sales', b.dataset.id), txt = saleText(x);
       try { await navigator.clipboard.writeText(txt); toast('Anzeigentext kopiert 📋'); } catch { prompt('Text kopieren:', txt); }
     }
+    else if (a === 'gmConnect') {
+      try { await Store.B.gmailConnect(); toast('Gmail verbunden'); await gmailSearch(); } catch (err) { toast(err.message, true); }
+    }
+    else if (a === 'gmSearch') { await gmailSearch(); }
+    else if (a === 'gmImport') { await gmailImport(); }
     else if (a === 'elsterTick') {
       const id = 'elsterDone' + b.dataset.year, m = { ...metaGet(id, {}) }; m[b.dataset.key] = !m[b.dataset.key];
       Store.save('meta', { id, value: m }); S = Store.state; const keep = window.scrollY; route(); window.scrollTo(0, keep);
@@ -1459,4 +1464,81 @@ async function hydrateThumbs() {
     const id = img.dataset.doc;
     try { if (!thumbCache.has(id)) { const d = byId('docs', id); thumbCache.set(id, URL.createObjectURL(new Blob([await Store.docBytes(d)], { type: d?.mime || 'image/jpeg' }))); } img.src = thumbCache.get(id); } catch { /* offline */ }
   }
+}
+
+/* ---------- Rechnungen aus Gmail ---------- */
+let gmailDraft = { year: 0, rows: [], q: '' };
+const GM_HINTS = [
+  [/1&1|1und1|vodafone|telekom|o2|telefonica|drillisch|winsim|internet|mobilfunk/i, 'Internet zu Hause|Handy/Telefon', 'wk_sonst'],
+  [/kita|kindergarten|rotes kreuz|brk|kitea|kigaroo/i, 'Kita Yanis', 'kinderbetreuung'],
+  [/mvk|huk|haftpflicht|versicherung|beitragsrechnung/i, 'Haftpflicht|Nürnberger', 'vorsorge'],
+  [/amazon|schreibtisch|monitor|laptop|tastatur|maus/i, 'Schreibtisch', 'wk_arbeitsmittel'],
+  [/spende|zeffy|zuwendungsbest/i, 'Spende', 'spenden'],
+  [/apotheke|arzt|praxis|zahn|rezept|physio/i, '', 'krankheit'],
+  [/handwerker|reparatur|installateur|schornstein/i, '', 'haushalt'],
+  [/lohnsteuer|jahresbescheinigung|bescheinigung/i, '', 'nachweis'],
+];
+function gmGuess(txt) {
+  for (const [re, titles, cat] of GM_HINTS) if (re.test(txt)) {
+    const t = titles && S.tax.find(x => x.year === gmailDraft.year && new RegExp('^(' + titles + ')', 'i').test(x.title));
+    return { cat, taxId: t?.id || '' };
+  }
+  return { cat: 'sonstiges', taxId: '' };
+}
+function vGmail(_, q) {
+  const y = Number(q.get('j')) || new Date().getFullYear();
+  if (gmailDraft.year !== y) gmailDraft = { year: y, rows: [], q: `has:attachment filename:pdf (rechnung OR beitragsrechnung OR invoice OR abrechnung OR bescheinigung OR quittung) after:${y}/01/01 before:${y + 1}/01/01` };
+  const ok = Store.B?.gmail && Date.now() < Store.B.gmailExp;
+  const items = S.tax.filter(t => t.year === y);
+  const rows = gmailDraft.rows;
+  return {
+    title: 'Rechnungen aus Gmail', back: `#/steuer?j=${y}`,
+    body: `<section class="card"><p class="small">Die App sucht in deinem Gmail nach Rechnungen (PDF) aus ${y}. Du wählst aus, welche zu welchem Steuer-Eintrag gehören – sie werden verschlüsselt in der App gespeichert <b>und</b> als normale PDF im Drive-Ordner „Steuer ${y}/Belege“ abgelegt.</p>
+      <p class="muted small">Zugriff ist nur lesend und nur für diese Sitzung. Es wird nichts gesendet oder gelöscht.</p>
+      ${ok ? `<label class="field"><span>Suche</span><input data-gmq value="${esc(gmailDraft.q)}"></label><button class="btn" data-act="gmSearch">🔍 Suchen</button>` : `<button class="btn primary" data-act="gmConnect">📧 Mit Gmail verbinden & suchen</button>`}</section>
+    ${rows.length ? `<section class="card"><h2>${rows.length} Rechnungen gefunden</h2><ul class="list imp">${rows.map((r, i) => `<li class="${r.done ? 'dup' : ''}"><input type="checkbox" data-gmi="${i}" ${r.sel ? 'checked' : ''} ${r.done ? 'disabled' : ''}>
+      <div class="impmain"><b>${esc(r.file)}</b><small>${esc(r.from)} · ${fd(r.date)} · ${esc(r.subject.slice(0, 70))}${r.done ? ' · ✅ übernommen' : ''}</small>
+      <select data-gmtax="${i}"><option value="">➕ neuer Eintrag: ${esc(TAX_CATS[r.cat]?.[0] || r.cat)}</option>${items.map(t => `<option value="${t.id}" ${t.id === r.taxId ? 'selected' : ''}>${esc(t.title.slice(0, 50))}</option>`).join('')}</select></div></li>`).join('')}</ul></section>
+      <div class="stickybar"><button class="btn primary" data-act="gmImport">${rows.filter(r => r.sel && !r.done).length} Belege übernehmen</button></div>` : ''}`,
+  };
+}
+async function gmailSearch() {
+  const inp = document.querySelector('[data-gmq]'); if (inp) gmailDraft.q = inp.value;
+  toast('Suche in Gmail …');
+  const res = await Store.B.gm('messages?maxResults=60&q=' + encodeURIComponent(gmailDraft.q));
+  const rows = [];
+  for (const m of res.messages || []) {
+    const msg = await Store.B.gm(`messages/${m.id}?format=full`);
+    const h = n => (msg.payload.headers.find(x => x.name.toLowerCase() === n) || {}).value || '';
+    const walk = p => [p, ...(p.parts || []).flatMap(walk)];
+    for (const p of walk(msg.payload)) {
+      if (!p.filename || !/\.pdf$/i.test(p.filename) || !p.body?.attachmentId) continue;
+      const from = h('from').replace(/<.*>/, '').replace(/"/g, '').trim() || h('from');
+      const subject = h('subject'), date = new Date(Number(msg.internalDate)).toISOString().slice(0, 10);
+      const g = gmGuess(`${from} ${subject} ${p.filename}`);
+      const done = S.docs.some(d => d.gmailAtt === m.id + '/' + p.filename);
+      rows.push({ id: m.id, att: p.body.attachmentId, file: p.filename, from, subject, date, cat: g.cat, taxId: g.taxId, sel: !done && g.cat !== 'sonstiges', done });
+    }
+  }
+  gmailDraft.rows = rows; toast(`${rows.length} PDF-Rechnungen gefunden`); route();
+}
+async function gmailImport() {
+  document.querySelectorAll('[data-gmi]').forEach(c => { gmailDraft.rows[c.dataset.gmi].sel = c.checked; });
+  document.querySelectorAll('[data-gmtax]').forEach(s => { gmailDraft.rows[s.dataset.gmtax].taxId = s.value; });
+  const sel = gmailDraft.rows.filter(r => r.sel && !r.done); if (!sel.length) return toast('Nichts ausgewählt', true);
+  const y = gmailDraft.year; let folder = null;
+  if (Store.B?.token && !Store.demo) { try { const f = await Store.B.folder(`Steuer ${y}`); folder = await Store.B.folder('Belege', f); } catch { folder = null; } }
+  let n = 0;
+  for (const r of sel) {
+    toast(`Lade ${++n}/${sel.length}: ${r.file}`);
+    const a = await Store.B.gm(`messages/${r.id}/attachments/${r.att}`);
+    const bin = Uint8Array.from(atob(a.data.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    let taxId = r.taxId;
+    if (!taxId) taxId = Store.save('tax', { year: y, category: r.cat, title: `${r.from} – ${r.subject}`.slice(0, 100), amountCents: 0, date: r.date, notes: `Aus Gmail: ${r.file}` }).id;
+    const doc = await Store.addDoc(bin.buffer, r.file, 'application/pdf', { taxId });
+    doc.gmailAtt = r.id + '/' + r.file; Store.changed();
+    if (folder) { try { const t = byId('tax', taxId); await Store.B.create(`${r.date} ${(t?.title || r.from).replace(/[^\p{L}\p{N} .,()+&-]/gu, '').slice(0, 40)} – ${r.file}`, folder, bin, 'application/pdf'); } catch { /* Drive später */ } }
+    r.done = true;
+  }
+  S = Store.state; toast(`${n} Belege gespeichert${folder ? ' + in Google Drive' : ' (Drive: bitte „Verbinden“ und nochmal)'} ✅`); route();
 }
