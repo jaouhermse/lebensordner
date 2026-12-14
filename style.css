@@ -184,3 +184,4 @@ button.chip{border:1px solid var(--line,#ddd);background:none;font:inherit}
 .gallery{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px}
 .gimg{border:0;padding:0;background:none}.gimg img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;background:#f1f5f9}
 .row.wrap{flex-wrap:wrap}
+.linkcard.big{font-size:16px;padding:14px;background:#eef2ff}

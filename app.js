@@ -602,11 +602,12 @@ function vTax(_, q) {
     title: `Steuer ${y}`, fab: `#/steuer-edit/neu?j=${y}`,
     body: `<div class="monthnav"><a class="btn small" href="#/steuer?j=${y - 1}">‹ ${y - 1}</a><b>Steuerjahr ${y}</b><a class="btn small" href="#/steuer?j=${y + 1}">${y + 1} ›</a></div>
     <section class="card"><h2>Summen nach Formular</h2>
-      ${Object.keys(sums).length ? Object.entries(sums).map(([f, s]) => `<div class="split"><span>${esc(f)}</span><b>${eur(s)}</b></div>`).join('') + `<div class="split total"><span>Gesamt</span><b>${eur(total)}</b></div>` : '<p class="muted">Noch keine Belege für dieses Jahr.</p>'}
+      ${Object.keys(sums).length ? Object.entries(sums).map(([f, s]) => `<div class="split"><span>${esc(f)}</span><span><b>${eur(s)}</b> <button class="btn small" data-act="taxPdf" data-year="${y}" data-form="${esc(f)}" title="Alle Belege dieser Anlage als eine PDF">📄 PDF</button></span></div>`).join('') + `<div class="split total"><span>Gesamt</span><span><b>${eur(total)}</b> <button class="btn small" data-act="taxPdf" data-year="${y}" data-form="" title="Alles als eine PDF">📄 PDF</button></span></div>` : '<p class="muted">Noch keine Belege für dieses Jahr.</p>'}
       ${missing ? `<p class="warn">⚠️ ${missing} Eintrag/Einträge ohne Beleg-Datei.</p>` : ''}
     </section>
+    <a class="card linkcard big" href="#/gmail-belege?j=${y}">📧 <b>Rechnungen aus Gmail importieren</b><small class="muted"> – suchen, auswählen, selbst zuordnen ›</small></a>
     ${elsterCard(y)}
-    <div class="row quick"><a class="btn primary" href="#/gmail-belege?j=${y}">📧 Rechnungen aus Gmail holen</a><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
+    <div class="row quick"><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
     <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
       ${items.length ? `<button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button>` : ''}</div>
@@ -1162,6 +1163,9 @@ document.addEventListener('click', async e => {
       const x = byId('sales', b.dataset.id), txt = saleText(x);
       try { await navigator.clipboard.writeText(txt); toast('Anzeigentext kopiert 📋'); } catch { prompt('Text kopieren:', txt); }
     }
+    else if (a === 'taxPdf') {
+      b.disabled = true; try { await taxPdf(Number(b.dataset.year), b.dataset.form); } catch (err) { toast('PDF: ' + err.message, true); } b.disabled = false;
+    }
     else if (a === 'partnerPay') {
       const p = b.dataset.p; if (!confirm(`Alles an ${p} als bezahlt markieren?`)) return;
       for (const x of Store.state.sales) if (x.partner === p && x.status === 'verkauft' && !x.partnerPaid) Store.save('sales', { ...x, partnerPaid: true });
@@ -1171,6 +1175,7 @@ document.addEventListener('click', async e => {
       try { await Store.B.gmailConnect(); toast('Gmail verbunden'); await gmailSearch(); } catch (err) { toast(err.message, true); }
     }
     else if (a === 'gmSearch') { await gmailSearch(); }
+    else if (a === 'gmAll' || a === 'gmNone') { document.querySelectorAll('[data-gmi]:not([disabled])').forEach(c => { c.checked = a === 'gmAll'; }); }
     else if (a === 'gmImport') { await gmailImport(); }
     else if (a === 'elsterTick') {
       const id = 'elsterDone' + b.dataset.year, m = { ...metaGet(id, {}) }; m[b.dataset.key] = !m[b.dataset.key];
@@ -1514,7 +1519,8 @@ function vGmail(_, q) {
       ${ok ? `<label class="field"><span>Suche</span><input data-gmq value="${esc(gmailDraft.q)}"></label><button class="btn" data-act="gmSearch">🔍 Suchen</button>` : `<button class="btn primary" data-act="gmConnect">📧 Mit Gmail verbinden & suchen</button>`}</section>
     ${rows.length ? `<section class="card"><h2>${rows.length} Rechnungen gefunden</h2><ul class="list imp">${rows.map((r, i) => `<li class="${r.done ? 'dup' : ''}"><input type="checkbox" data-gmi="${i}" ${r.sel ? 'checked' : ''} ${r.done ? 'disabled' : ''}>
       <div class="impmain"><b>${esc(r.file)}</b><small>${esc(r.from)} · ${fd(r.date)} · ${esc(r.subject.slice(0, 70))}${r.done ? ' · ✅ übernommen' : ''}</small>
-      <select data-gmtax="${i}"><option value="">➕ neuer Eintrag: ${esc(TAX_CATS[r.cat]?.[0] || r.cat)}</option>${items.map(t => `<option value="${t.id}" ${t.id === r.taxId ? 'selected' : ''}>${esc(t.title.slice(0, 50))}</option>`).join('')}</select></div></li>`).join('')}</ul></section>
+      <select data-gmtax="${i}"><optgroup label="Zu bestehendem Eintrag">${items.map(t => `<option value="${t.id}" ${t.id === r.taxId ? 'selected' : ''}>${esc(t.title.slice(0, 50))}</option>`).join('')}</optgroup><optgroup label="Neuer Eintrag in Kategorie">${Object.entries(TAX_CATS).map(([k, v]) => `<option value="new:${k}" ${!r.taxId && k === r.cat ? 'selected' : ''}>➕ ${esc(v[0])}</option>`).join('')}</optgroup></select></div></li>`).join('')}</ul>
+      <div class="row"><button class="btn small" data-act="gmAll">Alle wählen</button><button class="btn small" data-act="gmNone">Keine</button></div></section>
       <div class="stickybar"><button class="btn primary" data-act="gmImport">${rows.filter(r => r.sel && !r.done).length} Belege übernehmen</button></div>` : ''}`,
   };
 }
@@ -1540,7 +1546,7 @@ async function gmailSearch() {
 }
 async function gmailImport() {
   document.querySelectorAll('[data-gmi]').forEach(c => { gmailDraft.rows[c.dataset.gmi].sel = c.checked; });
-  document.querySelectorAll('[data-gmtax]').forEach(s => { gmailDraft.rows[s.dataset.gmtax].taxId = s.value; });
+  document.querySelectorAll('[data-gmtax]').forEach(s => { const r = gmailDraft.rows[s.dataset.gmtax]; if (s.value.startsWith('new:')) { r.taxId = ''; r.cat = s.value.slice(4); } else r.taxId = s.value; });
   const sel = gmailDraft.rows.filter(r => r.sel && !r.done); if (!sel.length) return toast('Nichts ausgewählt', true);
   const y = gmailDraft.year; let folder = null;
   if (Store.B?.token && !Store.demo) { try { const f = await Store.B.folder(`Steuer ${y}`); folder = await Store.B.folder('Belege', f); } catch { folder = null; } }
@@ -1600,4 +1606,59 @@ async function saleFromShots(files) {
   }
   S = Store.state;
   if (files.length === 1 && last) go('#/verkauf-edit/' + last.id); else route();
+}
+
+/* ---------- Steuer: alle Belege einer Anlage als eine PDF ---------- */
+let _pdfLib = null;
+async function taxPdf(year, form) {
+  toast('Erstelle PDF …');
+  _pdfLib = _pdfLib || await import('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm');
+  const { PDFDocument, StandardFonts, rgb } = _pdfLib;
+  const items = S.tax.filter(t => t.year === year && (!form || (TAX_CATS[t.category]?.[1] || '–') === form)).sort((a, b) => (a.category || '').localeCompare(b.category || '') || (a.date || '').localeCompare(b.date || ''));
+  if (!items.length) return toast('Keine Einträge', true);
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const clean = s => String(s || '').replace(/[^\x20-\x7E -ÿ€–]/g, '').replace(/–/g, '-').replace(/€/g, 'EUR');
+  const hex = h => rgb(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
+  let page = pdf.addPage([595, 842]), yy = 800;
+  const line = (txt, size = 10, f = font, color = rgb(0.1, 0.1, 0.12), x = 40) => {
+    for (const part of wrap(clean(txt), size, f)) { if (yy < 50) { page = pdf.addPage([595, 842]); yy = 800; } page.drawText(part, { x, y: yy, size, font: f, color }); yy -= size + 4; }
+  };
+  const wrap = (t, size, f) => { const out = []; for (const para of t.split('\n')) { let cur = ''; for (const w of para.split(' ')) { const nx = cur ? cur + ' ' + w : w; if (f.widthOfTextAtSize(nx, size) > 510) { out.push(cur); cur = w; } else cur = nx; } out.push(cur); } return out; };
+  line(`Steuer ${year}${form ? ' - ' + form : ' - alle Belege'}`, 18, bold); yy -= 4;
+  line(`Jaouher Mselmi · erstellt ${new Date().toLocaleDateString('de-DE')} mit Mein Leben`, 9, font, rgb(0.4, 0.4, 0.45)); yy -= 8;
+  const total = items.reduce((s, t) => s + (t.amountCents || 0), 0);
+  for (const t of items) {
+    const c = hex(TAX_COLORS[t.category] || '#64748b');
+    if (yy < 70) { page = pdf.addPage([595, 842]); yy = 800; }
+    page.drawRectangle({ x: 36, y: yy - 3, width: 5, height: 13, color: c });
+    line(`${t.title}`, 11, bold, rgb(0.1, 0.1, 0.12), 48); yy += 0;
+    line(`${TAX_CATS[t.category]?.[0] || t.category} · ${t.date ? fd(t.date) : ''} · ${t.amountCents ? eur(t.amountCents) : 'Betrag offen'} · ${S.docs.filter(d => d.taxId === t.id).length} Beleg(e)`, 9, font, rgb(0.35, 0.35, 0.4), 48);
+    yy -= 4;
+  }
+  yy -= 6; line(`Summe: ${eur(total)}`, 12, bold);
+  // Notizen je Eintrag + Belege anhängen
+  for (const t of items) {
+    page = pdf.addPage([595, 842]); yy = 800;
+    page.drawRectangle({ x: 0, y: 812, width: 595, height: 30, color: hex(TAX_COLORS[t.category] || '#64748b') });
+    page.drawText(clean(t.title).slice(0, 80), { x: 40, y: 822, size: 13, font: bold, color: rgb(1, 1, 1) });
+    yy = 790; line(`${TAX_CATS[t.category]?.[0] || ''} (${TAX_CATS[t.category]?.[1] || ''}) · ${t.amountCents ? eur(t.amountCents) : 'Betrag offen'}`, 10, bold); yy -= 4;
+    line(t.notes || '', 9);
+    for (const d of S.docs.filter(d => d.taxId === t.id)) {
+      try {
+        toast(`Hänge an: ${d.title}`);
+        const bytes = await Store.docBytes(d);
+        if (/pdf/i.test(d.mime || d.title)) { const src = await PDFDocument.load(bytes, { ignoreEncryption: true }); for (const p of await pdf.copyPages(src, src.getPageIndices())) pdf.addPage(p); }
+        else if (/image/i.test(d.mime || '')) {
+          const img = /png/i.test(d.mime) ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
+          const pg = pdf.addPage([595, 842]); const s = Math.min(515 / img.width, 762 / img.height, 1);
+          pg.drawImage(img, { x: 40, y: 802 - img.height * s, width: img.width * s, height: img.height * s });
+          pg.drawText(clean(`${t.title} - ${d.title}`).slice(0, 95), { x: 40, y: 815, size: 9, font, color: rgb(0.3, 0.3, 0.35) });
+        }
+      } catch (e) { line(`(Beleg ${d.title} konnte nicht angehängt werden)`, 9, font, rgb(0.7, 0.1, 0.1)); }
+    }
+  }
+  const out = await pdf.save();
+  const name = `Steuer-${year}${form ? '-' + form.replace(/[^\p{L}\p{N}]+/gu, '-') : ''}.pdf`;
+  showFile(new Blob([out], { type: 'application/pdf' }), name, true);
 }
