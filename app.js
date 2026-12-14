@@ -182,7 +182,9 @@ const SPECS = {
     { k: 'title', label: 'Was verkaufst du?', req: true, ph: 'z. B. Lenovo ThinkPad T14 Gen 2, 16 GB, 512 GB SSD' },
     { k: 'kind', label: 'Art', t: 'select', o: v => opts(SALE_KINDS, v || 'laptop') },
     { k: 'condition', label: 'Zustand', t: 'select', o: v => opts(SALE_COND, v || 'gut') },
-    { k: 'priceCents', label: 'Preis (€)', t: 'money' },
+    { k: 'buyCents', label: 'Einkaufspreis (€)', t: 'money' },
+    { k: 'buyDate', label: 'Gekauft am', t: 'date' },
+    { k: 'priceCents', label: 'Verkaufspreis / Angebot (€)', t: 'money' },
     { k: 'minCents', label: 'Mindestpreis / VB ab (€)', t: 'money' },
     { k: 'status', label: 'Status', t: 'select', o: v => opts(SALE_STATUS, v || 'entwurf') },
     { k: 'pVinted', label: 'Vinted', t: 'check' },
@@ -194,6 +196,7 @@ const SPECS = {
     { k: 'partnerPaid', label: 'Anteil an Partner schon bezahlt', t: 'check' },
     { k: 'soldCents', label: 'Verkauft für (€)', t: 'money' },
     { k: 'soldDate', label: 'Verkauft am', t: 'date' },
+    { k: 'cash', label: 'Bar bezahlt (wird unter Geld → Bargeld gebucht)', t: 'check' },
     { k: 'buyer', label: 'Käufer / Plattform' },
   ],
   tax: () => [
@@ -298,7 +301,11 @@ function vHome() {
       ${tile('#/geld', '💶', 'Geld', `${inc - out >= 0 ? '+' : ''}${eur(inc - out)}`)}
       ${tile('#/steuer', '🧾', `Steuer ${y}`, `${tax.length} Einträge`)}
       ${tile(`#/geld?p=j&m=${y}-01`, '📈', `Gewinn ${y}`, `${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}`)}
+      ${tile('#/person/yanis', '👦', 'Yanis', 'Kita, Arzt, Dokumente')}
+      ${tile('#/auto', '🚗', 'Auto', (() => { const n = metaGet('auto', {}).tuev; return n ? 'TÜV ' + fd(n) : 'TÜV, Reifen, Tanken'; })())}
+      ${tile('#/ausweise', '🪪', 'Ausweise', (() => { const l = metaGet('idDocs', []).filter(d => d.until).sort((a, b) => a.until.localeCompare(b.until)); return l.length ? 'nächster: ' + fd(l[0].until) : 'Ablaufdaten'; })())}
     </nav>
+    ${weekCard()}
     ${budgetCard(ym, month)}
     ${(() => { const ab = findAbos().filter(x => x.active); if (!ab.length) return ''; const y = ab.reduce((s, x) => s + x.monthly * 12, 0); return `<a class="card linkcard" href="#/abos">🔁 <b>${ab.length} regelmäßige Zahlungen</b> · ca. ${eur(y)} im Jahr ›</a>`; })()}
     ${(() => { const c = elsterChecks(new Date().getFullYear()); const done = c.filter(x => x.ok).length; return `<a class="card linkcard" href="#/steuer?j=${new Date().getFullYear()}">🧾 Steuer ${new Date().getFullYear()}: ${done} von ${c.length} erledigt <span class="prog"><i style="width:${Math.round(done / c.length * 100)}%"></i></span></a>`; })()}
@@ -445,7 +452,10 @@ function vMoney(_, q) {
     const top = Object.entries(cats).sort((a, b) => b[1] - a[1]);
     if (!top.length) return '';
     const max = top[0][1], tot = top.reduce((s, x) => s + x[1], 0);
-    return `<section class="card"><h2>${title}</h2>${top.map(([c, v]) => `<a class="bar ${cls}" href="${link({ f: cls === 'in' ? 'ein' : 'aus', k: c })}"><div class="split"><span>${esc(c)}</span><span>${eur(v)} <small class="inl">${Math.round(v / tot * 100)} %</small></span></div><i style="width:${Math.max(2, Math.round(v / max * 100))}%"></i></a>`).join('')}</section>`;
+    const prevYm = (() => { const d = new Date(y, m - 2, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; })();
+    const prev = {}; if (per === 'm') for (const x of real(S.money.filter(z => (z.date || '').startsWith(prevYm) && (!acc || acctOf(z) === acc)))) if ((x.amountCents > 0) === (cls === 'in')) prev[x.category] = (prev[x.category] || 0) + Math.abs(x.amountCents);
+    const cmp = (c, v) => { if (per !== 'm') return ''; const p = prev[c] || 0; if (!p) return '<small class="inl cmp new">neu</small>'; const d = Math.round((v - p) / p * 100); if (Math.abs(d) < 5) return '<small class="inl cmp">≈</small>'; const bad = cls === 'in' ? d < 0 : d > 0; return `<small class="inl cmp ${bad ? 'up' : 'down'}">${d > 0 ? '↑' : '↓'} ${Math.abs(d)} %</small>`; };
+    return `<section class="card"><h2>${title}${per === 'm' ? ' <small class="inl">vs. Vormonat</small>' : ''}</h2>${top.map(([c, v]) => `<a class="bar ${cls}" href="${link({ f: cls === 'in' ? 'ein' : 'aus', k: c })}"><div class="split"><span>${esc(c)} ${cmp(c, v)}</span><span>${eur(v)} <small class="inl">${Math.round(v / tot * 100)} %</small></span></div><i style="width:${Math.max(2, Math.round(v / max * 100))}%"></i></a>`).join('')}</section>`;
   };
   // Statistik pro Konto
   const accs = accounts().filter(a => period.some(x => acctOf(x) === a));
@@ -470,7 +480,7 @@ function vMoney(_, q) {
     ${nX ? `<p class="muted pad small">🔁 ${nX} Umbuchungen zwischen deinen eigenen Konten (z. B. an „Jaouher Mselmi“, Pocket, PayPal ↔ Bank) zählen nicht als Einnahme oder Ausgabe. <a href="${link({ f: 'um', k: '' })}">ansehen</a></p>` : ''}
     <div class="row quick"><label class="btn primary">📥 Kontoauszug<input class="vh" type="file" accept=".csv,.txt,.pdf,text/csv,text/plain,application/pdf" data-bankimport></label>
       <a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
-    <div class="row quick"><a class="btn" href="#/abos">🔁 Abos & feste Kosten</a><a class="btn" href="#/budget">🎯 Budget</a></div>
+    <div class="row quick"><a class="btn" href="#/abos">🔁 Abos & feste Kosten</a><a class="btn" href="#/budget">🎯 Budget</a><a class="btn" href="#/geld-edit/neu?acct=Bargeld">💵 Bar</a>${per === 'j' ? `<button class="btn" data-act="yearPdf" data-year="${y}">📄 Jahresbericht</button>` : ''}</div>
     ${accCard}
     ${trend}
     <div class="chips">${chip({ f: 'alle', k: '' }, 'Alle', f === 'alle')}${chip({ f: 'ein', k: '' }, '+ Einnahmen', f === 'ein')}${chip({ f: 'aus', k: '' }, '− Ausgaben', f === 'aus')}${nX ? chip({ f: 'um', k: '' }, '🔁 Umbuchungen', f === 'um') : ''}</div>
@@ -487,7 +497,7 @@ function vMoney(_, q) {
 }
 function vMoneyEdit(id, q) {
   const ym = q.get('m');
-  const x = id === 'neu' ? { date: ym && ym !== today().slice(0, 7) ? ym + '-01' : today(), category: 'Lebensmittel', amountCents: -0 } : byId('money', id);
+  const x = id === 'neu' ? { date: ym && ym !== today().slice(0, 7) ? ym + '-01' : today(), category: q.get('cat') || 'Lebensmittel', amountCents: -0, acct: q.get('acct') || '' } : byId('money', id);
   if (!x) return notFound();
   const isIn = x.amountCents > 0;
   const back = `#/geld?m=${(x.date || today()).slice(0, 7)}`;
@@ -714,6 +724,11 @@ function vSettings() {
       <p class="muted">Termine, Fristen, Kündigungsfristen und Schaden-Nachfragen stehen automatisch im Kalender <b>„Mein Leben“</b> in deinem Google Kalender – mit Erinnerung. Auf dem iPhone: Einstellungen → Kalender → Accounts → Google hinzufügen, dann erscheint er auch dort.</p>
       <p class="small">${Store.demo ? 'Im Demo-Modus nicht verfügbar.' : Store.calStatus === 'ok' ? '✅ Kalender ist abgeglichen' : Store.calStatus ? '⚠️ ' + esc(Store.calStatus) : 'Wird beim nächsten Abgleich eingerichtet.'}</p>
       <div class="row"><button class="btn primary" data-act="calSync">📅 Jetzt abgleichen</button><button class="btn small" data-act="exportIcs">Kalenderdatei (.ics)</button></div></section>
+    <section class="card"><h2>💾 Backup</h2><p class="muted small">Alle Daten (Verträge, Geld, Steuer, Sparen, Schulden, Verkauf …) als verschlüsselte Datei – z. B. auf USB-Stick oder NAS. Öffnen nur mit deinem Passwort. Dateien/Fotos sind nicht enthalten (die liegen verschlüsselt in Google Drive).</p>
+      <div class="row"><button class="btn primary" data-act="backupOut">💾 Backup herunterladen</button><label class="btn">♻️ Backup einspielen<input class="vh" type="file" accept=".enc,application/octet-stream" data-backupin></label></div></section>
+    <section class="card"><h2>🔒 App-Sperre</h2><p class="muted small">Sperrt die App, wenn sie ${LOCK_MIN} Minuten im Hintergrund war. Entsperren mit PIN${window.PublicKeyCredential ? ' oder Face-ID/Fingerabdruck' : ''}. Gilt nur für dieses Gerät.</p>
+      ${localStorage.getItem('lo_pin') ? `<p class="ok small">✅ Sperre ist aktiv${localStorage.getItem('lo_bio') ? ' (mit Face-ID/Fingerabdruck)' : ''}.</p><div class="row">${window.PublicKeyCredential && !localStorage.getItem('lo_bio') ? '<button class="btn" data-act="bioOn">Face-ID/Fingerabdruck einschalten</button>' : ''}<button class="btn" data-act="lockNow">Jetzt sperren</button><button class="btn danger" data-act="pinOff">Sperre aus</button></div>`
+        : `<form class="row" data-pinset><input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" placeholder="PIN (4–8 Ziffern)" required style="flex:1"><button class="btn primary">Sperre einschalten</button></form>`}</section>
     <form class="card form" data-pw><h2>Passwort ändern</h2>
       <input type="text" name="username" value="lebensordner" autocomplete="username" class="vh" tabindex="-1" aria-hidden="true">
       <label class="field"><span>Aktuelles Passwort</span><input type="password" name="old" autocomplete="current-password" required></label>
@@ -730,9 +745,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, schulden: vDebts,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
 };
-const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer' };
+const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer', person: 'home', auto: 'home', ausweise: 'home' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -850,6 +865,7 @@ function calendarEvents() {
   for (const d of S.deadlines) if (!d.done && d.due) ev.push({ uid: `frist-${d.id}`, date: d.due, title: d.title, desc: d.notes, alarmDays: d.remindDays || 0 });
   for (const c of S.contracts) { const n = nextNotice(c); if (n) ev.push({ uid: `kuendigung-${c.id}`, date: n, title: `Kündigungsfrist: ${c.name}`, desc: `${typeLabel(c)} · ${c.company} ${c.policyNumber}`.trim(), alarmDays: 14 }); }
   for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp) ev.push({ uid: `schaden-${c.id}`, date: c.followUp, title: `Schaden nachfragen: ${c.title}`, desc: c.claimNumber ? `Schadennummer ${c.claimNumber}` : '', alarmDays: 0 });
+  for (const d of metaGet('idDocs', [])) if (d.until) { const r = addDays(d.until, -90); ev.push({ uid: `ausweis-${d.id}`, date: r < today() ? d.until : r, title: `🪪 ${d.type} (${d.person}) läuft ab am ${fd(d.until)}`, desc: 'Rechtzeitig neu beantragen (Termin im Bürgerbüro).', alarmDays: 7 }); }
   // Monatliche Erinnerung: Kontoauszüge hochladen (nächste 12 Monate, jeweils am 3.)
   const d0 = new Date(); for (let i = 1; i <= 12; i++) { const d = new Date(d0.getFullYear(), d0.getMonth() + i, 3); const ym = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; ev.push({ uid: `auszug-${ym}`, date: `${ym}-03`, title: '📥 Kontoauszüge hochladen (Mein Leben)', desc: 'PSD Bank, C24, PayPal, Commerzbank – CSV oder PDF des Vormonats in „Mein Leben → Geld → Kontoauszug“ hochladen.', alarmDays: 0 }); }
   return ev;
@@ -873,6 +889,32 @@ async function afterConnect() {
 document.addEventListener('submit', async e => {
   const f = e.target;
   if (f.dataset.form === 'sales' && f.dataset.id === '') { /* neu: nach dem Speichern direkt zu Fotos */ setTimeout(() => { const n = S.sales[S.sales.length - 1]; if (n) go('#/verkauf-edit/' + n.id); }, 50); }
+  if (f.dataset.pinset !== undefined) { e.preventDefault(); await setPin(new FormData(f).get('pin')); toast('App-Sperre aktiv 🔒'); route(); return; }
+  if (f.dataset.unlockpin !== undefined) { e.preventDefault(); if (await checkPin(new FormData(f).get('pin'))) unlockApp(); else { toast('Falsche PIN', true); f.reset(); } return; }
+  if (f.dataset.plog !== undefined) {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f)); const id = 'person-' + f.dataset.plog, l = [...metaGet(id, [])];
+    l.push({ id: rid(), date: d.date || today(), kind: d.kind, title: String(d.title || '').trim(), note: String(d.note || '') });
+    Store.save('meta', { id, value: l }); if (d.next) Store.save('deadlines', { title: `${f.dataset.plog === 'yanis' ? 'Yanis' : f.dataset.plog}: ${d.title}`, due: d.next, remindDays: 2, done: false, notes: d.note || '' });
+    S = Store.state; toast('Gespeichert'); route(); return;
+  }
+  if (f.dataset.autoinfo !== undefined) {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f)); const v = { ...metaGet('auto', {}), ...d };
+    Store.save('meta', { id: 'auto', value: v });
+    const dl = (t, due, n) => { if (!due) return; const ex = S.deadlines.find(x => x.title === t); Store.save('deadlines', { ...(ex || {}), title: t, due, remindDays: 14, done: false, notes: n }); };
+    dl('🚗 TÜV / HU fällig', v.tuev, `${v.car || 'Auto'} ${v.plate || ''}`); dl('🛞 Reifenwechsel', v.tires, 'Winter-/Sommerreifen'); dl('🔧 Inspektion', v.service, '');
+    S = Store.state; toast('Gespeichert – Termine im Kalender'); route(); return;
+  }
+  if (f.dataset.autolog !== undefined) {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f)); const l = [...metaGet('autoLog', [])];
+    l.push({ id: rid(), date: d.date || today(), kind: d.kind, km: Number(d.km) || 0, cents: Math.abs(parseEuro(String(d.cost || '0'))) || 0, note: d.note || '' });
+    Store.save('meta', { id: 'autoLog', value: l }); S = Store.state; toast('Eingetragen'); route(); return;
+  }
+  if (f.dataset.iddoc !== undefined) {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f)); const l = [...metaGet('idDocs', [])];
+    const x = { id: f.dataset.iddoc || rid(), type: d.type, person: d.person, until: d.until, note: d.note || '' };
+    const i = l.findIndex(y => y.id === x.id); if (i >= 0) l[i] = x; else l.push(x);
+    Store.save('meta', { id: 'idDocs', value: l }); S = Store.state; toast('Gespeichert – Erinnerung 3 Monate vorher im Kalender'); go('#/ausweise'); return;
+  }
   if (f.dataset.debt !== undefined) {
     e.preventDefault();
     const d = new FormData(f), list = [...metaGet('debts', [])];
@@ -971,6 +1013,10 @@ document.addEventListener('submit', async e => {
     if (col === 'contracts') item.category = CONTRACT_TYPES[item.type]?.[1] || 'sonstiges';
     const old = id ? byId(col, id) : null;
     const saved = Store.save(col, id ? { ...old, ...item, id } : item);
+    if (col === 'sales' && saved.status === 'verkauft' && saved.cash && saved.soldCents && !saved.moneyId) {
+      const m = Store.save('money', { date: saved.soldDate || today(), amountCents: saved.soldCents, category: 'Verkauf', note: saved.title.slice(0, 80), name: saved.buyer || 'Barverkauf', purpose: saved.title, acct: 'Bargeld', src: 'bar' });
+      Store.save('sales', { ...saved, moneyId: m.id }); toast('Barverkauf unter Geld → Bargeld gebucht');
+    }
     if (col === 'money' && old?.name && old.category !== item.category) {
       upsertRule(old.name, item.category);
       const same = S.money.filter(x => x.id !== id && x.name && nk(x.name) === nk(old.name) && x.category !== item.category && (x.amountCents > 0) === (item.amountCents > 0));
@@ -1001,6 +1047,15 @@ document.addEventListener('change', async e => {
     try { await uploadFiles([...inp.files], new URLSearchParams(inp.dataset.upload)); reload(); }
     catch (err) { toast(err.message, true); }
     inp.value = '';
+  }
+  if (inp.dataset.backupin !== undefined && inp.files?.length) {
+    const file = inp.files[0]; inp.value = '';
+    try {
+      const st = JSON.parse(new TextDecoder().decode(await aesDecrypt(Store.dek, new Uint8Array(await file.arrayBuffer()))));
+      if (!confirm('Backup einspielen? Es wird mit den aktuellen Daten zusammengeführt (nichts geht verloren).')) return;
+      Store.state = normState(merge(Store.state, normState(st))); Store.changed(); S = Store.state; toast('Backup eingespielt ✅'); route();
+    } catch { toast('Backup konnte nicht gelesen werden (anderes Passwort?)', true); }
+    return;
   }
   if (inp.dataset.saleshot !== undefined && inp.files?.length) {
     const files = [...inp.files]; inp.value = '';
@@ -1184,6 +1239,18 @@ document.addEventListener('click', async e => {
     else if (a === 'saleText') {
       const x = byId('sales', b.dataset.id), txt = saleText(x);
       try { await navigator.clipboard.writeText(txt); toast('Anzeigentext kopiert 📋'); } catch { prompt('Text kopieren:', txt); }
+    }
+    else if (a === 'backupOut') {
+      const enc = await Store.encState();
+      showFile(new Blob([enc], { type: 'application/octet-stream' }), `MeinLeben-Backup-${today()}.enc`, false);
+    }
+    else if (a === 'yearPdf') { b.disabled = true; try { await yearPdf(Number(b.dataset.year)); } catch (err) { toast(err.message, true); } b.disabled = false; }
+    else if (a === 'pinOff') { if (!confirm('App-Sperre ausschalten?')) return; localStorage.removeItem('lo_pin'); localStorage.removeItem('lo_bio'); route(); }
+    else if (a === 'lockNow') { lockApp(); }
+    else if (a === 'bioOn') { try { await bioRegister(); toast('Face-ID/Fingerabdruck aktiv'); route(); } catch (err) { toast('Nicht möglich: ' + err.message, true); } }
+    else if (a === 'bioUnlock') { try { if (await bioCheck()) unlockApp(); } catch { toast('Nicht erkannt – PIN nutzen', true); } }
+    else if (a === 'delMeta') {
+      if (!confirm('Löschen?')) return; const id = b.dataset.meta; Store.save('meta', { id, value: metaGet(id, []).filter(x => x.id !== b.dataset.id) }); S = Store.state; route();
     }
     else if (a === 'delDebt') {
       if (!confirm('Eintrag löschen?')) return;
@@ -1467,7 +1534,8 @@ function vSparen(_, q) {
 /* ---------- Verkaufen (Vinted, eBay, Kleinanzeigen) ---------- */
 const SALE_KINDS = { laptop: '💻 Laptop', pc: '🖥️ PC', monitor: '🖵 Monitor', handy: '📱 Handy / Tablet', netzwerk: '📡 Netzwerk / Router', drucker: '🖨️ Drucker', zubehoer: '🔌 Zubehör / Kabel', komponente: '🧩 Komponente (RAM, SSD …)', konsole: '🎮 Konsole', sonstiges: '📦 Sonstiges' };
 const SALE_COND = { neu: 'Neu / OVP', wieneu: 'Wie neu', sehrgut: 'Sehr gut', gut: 'Gut', ok: 'In Ordnung', defekt: 'Defekt / Bastler' };
-const SALE_STATUS = { entwurf: '📝 Entwurf', online: '🟢 Online', reserviert: '🟡 Reserviert', verkauft: '✅ Verkauft' };
+const SALE_STATUS = { lager: '📦 Lager (noch nicht inseriert)', entwurf: '📝 Entwurf', online: '🟢 Online', reserviert: '🟡 Reserviert', verkauft: '✅ Verkauft' };
+const saleProfit = x => (x.soldCents || 0) - (x.buyCents || 0) - (x.partner ? Math.round((x.soldCents || 0) / 2) : 0);
 const saleQ = x => encodeURIComponent((x.title || '').split(',')[0].trim());
 function saleText(x) {
   return `${x.title}\n\nZustand: ${SALE_COND[x.condition] || ''}\n${x.specs ? '\n' + x.specs + '\n' : ''}${x.desc ? '\n' + x.desc + '\n' : ''}\nPreis: ${x.priceCents ? eur(x.priceCents) : 'VB'}${x.minCents ? ' VB' : ''}\nVersand möglich, Abholung in Regensburg. Privatverkauf – keine Garantie, Rücknahme oder Gewährleistung.`;
@@ -1475,7 +1543,7 @@ function saleText(x) {
 function vSales(_, q) {
   const f = q.get('f') || 'aktiv';
   const all = [...S.sales].sort((a, b) => (b.u || 0) - (a.u || 0));
-  const list = all.filter(x => f === 'alle' || (f === 'verkauft' ? x.status === 'verkauft' : x.status !== 'verkauft'));
+  const list = all.filter(x => f === 'alle' || (f === 'verkauft' ? x.status === 'verkauft' : f === 'lager' ? x.status === 'lager' : x.status !== 'verkauft' && x.status !== 'lager'));
   const online = all.filter(x => x.status !== 'verkauft'), sold = all.filter(x => x.status === 'verkauft');
   const thumb = x => { const d = S.docs.find(d => d.saleId === x.id && /^image/.test(d.mime || '')); return d ? `<img class="thumb" data-doc="${d.id}" alt="">` : `<span class="thumb ph">${(SALE_KINDS[x.kind] || '📦').split(' ')[0]}</span>`; };
   const plats = x => [x.pVinted && 'Vinted', x.pEbay && 'eBay', x.pKa && 'Kleinanzeigen'].filter(Boolean).join(' · ');
@@ -1484,8 +1552,9 @@ function vSales(_, q) {
     body: `<section class="card grid3"><div><small>Im Verkauf</small><b>${online.length}</b></div><div><small>Wert (Angebot)</small><b>${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))}</b></div><div><small>Verkauft</small><b class="pos">${eur(sold.reduce((s, x) => s + (x.soldCents || 0), 0))}</b></div></section>
     <div class="row quick"><label class="btn primary">📸 Screenshot einer Anzeige lesen<input class="vh" type="file" accept="image/*" multiple data-saleshot></label></div>
     ${partnerCard(all)}
-    <div class="chips">${['aktiv', 'verkauft', 'alle'].map(k => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${{ aktiv: 'Im Verkauf', verkauft: 'Verkauft', alle: 'Alle' }[k]}</a>`).join('')}</div>
-    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.partner ? ' · 50 % ' + esc(x.partner) : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
+    ${(() => { const s = all.filter(x => x.status === 'verkauft'); const withBuy = s.filter(x => x.buyCents); const g = s.reduce((t, x) => t + saleProfit(x), 0); const lager = all.filter(x => x.status === 'lager'); return `<section class="card grid3"><div><small>Gewinn (nach Einkauf & Anteilen)</small><b class="${g < 0 ? 'neg' : 'pos'}">${eur(g)}</b></div><div><small>Einkauf erfasst</small><b>${withBuy.length}/${s.length}</b></div><div><small>📦 Im Lager</small><b>${lager.length} · ${eur(lager.reduce((t, x) => t + (x.buyCents || 0), 0))}</b></div></section>`; })()}
+    <div class="chips">${['aktiv', 'lager', 'verkauft', 'alle'].map(k => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${{ aktiv: 'Im Verkauf', lager: '📦 Lager', verkauft: 'Verkauft', alle: 'Alle' }[k]}</a>`).join('')}</div>
+    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.partner ? ' · 50 % ' + esc(x.partner) : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
     <p class="muted pad small">Tipp: Bei „Preis prüfen“ siehst du, wofür gleiche Geräte bei eBay wirklich verkauft wurden. Einnahmen aus gelegentlichen privaten Verkäufen sind in der Regel steuerfrei (Ausnahmen z. B. bei Verkauf innerhalb eines Jahres nach Kauf über der Freigrenze) – im Zweifel prüfen.</p>`,
     after: hydrateThumbs,
   };
@@ -1734,5 +1803,144 @@ function vDebts(_, q) {
       <label class="field"><span>Wofür / Notiz</span><input name="note" value="${esc(e?.note || '')}"></label>
       <button class="btn primary" type="submit">Speichern</button></form></details>
     ${done.length ? `<details class="card"><summary>✅ Erledigt (${done.length})</summary>${done.map(card).join('')}</details>` : ''}`,
+  };
+}
+
+/* ---------- 2: App-Sperre (PIN / Face-ID) ---------- */
+const LOCK_MIN = 3;
+let hiddenAt = 0;
+const sha = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('');
+async function setPin(pin) { const salt = rid(); localStorage.setItem('lo_pin', salt + ':' + await sha(salt + pin)); }
+async function checkPin(pin) { const [salt, h] = (localStorage.getItem('lo_pin') || ':').split(':'); return h && h === await sha(salt + pin); }
+function lockApp() {
+  if (!localStorage.getItem('lo_pin') || document.getElementById('lockscreen')) return;
+  const d = document.createElement('div'); d.id = 'lockscreen';
+  d.innerHTML = `<div class="lockbox"><div style="font-size:48px">🔒</div><h1>Mein Leben</h1><form data-unlockpin><input name="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN" autofocus><button class="btn primary">Entsperren</button></form>${localStorage.getItem('lo_bio') ? '<button class="btn" data-act="bioUnlock">Face-ID / Fingerabdruck</button>' : ''}</div>`;
+  document.body.appendChild(d); setTimeout(() => d.querySelector('input')?.focus(), 50);
+}
+function unlockApp() { document.getElementById('lockscreen')?.remove(); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); else if (hiddenAt && Date.now() - hiddenAt > LOCK_MIN * 60e3) lockApp(); });
+window.addEventListener('load', () => { if (localStorage.getItem('lo_pin')) setTimeout(lockApp, 300); });
+async function bioRegister() {
+  const cred = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Mein Leben' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'jo', displayName: 'Jo' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }, timeout: 60000 } });
+  localStorage.setItem('lo_bio', btoa(String.fromCharCode(...new Uint8Array(cred.rawId))));
+}
+async function bioCheck() {
+  const id = Uint8Array.from(atob(localStorage.getItem('lo_bio') || ''), c => c.charCodeAt(0));
+  const r = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: 'public-key', id }], userVerification: 'required', timeout: 60000 } });
+  return !!r;
+}
+
+/* ---------- 3: Wochen-Rückblick ---------- */
+function weekCard() {
+  const t = today(), d0 = addDays(t, -6), p0 = addDays(t, -13), p1 = addDays(t, -7);
+  const sp = (a, b) => real(S.money).filter(m => m.amountCents < 0 && m.date >= a && m.date <= b);
+  const w = sp(d0, t), pw = sp(p0, p1), sw = w.reduce((s, m) => s - m.amountCents, 0), spw = pw.reduce((s, m) => s - m.amountCents, 0);
+  const cats = {}; for (const m of w) cats[m.category] = (cats[m.category] || 0) - m.amountCents; const top = Object.entries(cats).sort((a, b) => b[1] - a[1])[0];
+  const next = S.deadlines.filter(x => !x.done && x.due >= t && x.due <= addDays(t, 7)).length;
+  const diff = spw ? Math.round((sw - spw) / spw * 100) : 0;
+  return `<section class="card week"><div class="split"><h2>📆 Letzte 7 Tage</h2><small class="muted">${fd(d0).slice(0, 6)} – ${fd(t).slice(0, 6)}</small></div>
+    <div class="grid3"><div><small>Ausgegeben</small><b class="neg">${eur(sw)}</b></div><div><small>vs. Vorwoche</small><b class="${diff > 0 ? 'neg' : 'pos'}">${spw ? (diff > 0 ? '↑ ' : '↓ ') + Math.abs(diff) + ' %' : '–'}</b></div><div><small>Termine (7 Tage)</small><b>${next}</b></div></div>
+    ${top ? `<small class="muted">Meiste Ausgaben: ${esc(top[0])} (${eur(top[1])})</small>` : ''}</section>`;
+}
+
+/* ---------- 5: Jahresbericht als PDF ---------- */
+async function yearPdf(y) {
+  toast('Erstelle Jahresbericht …');
+  _pdfLib = _pdfLib || await import('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm');
+  const { PDFDocument, StandardFonts, rgb } = _pdfLib;
+  const pdf = await PDFDocument.create(), font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const clean = s => String(s || '').replace(/€/g, 'EUR').replace(/[–—]/g, '-').replace(/[^\x20-\x7E -ÿ]/g, '');
+  let page = pdf.addPage([595, 842]), yy = 790;
+  const txt = (s, size = 10, f = font, x = 40, col = rgb(.1, .1, .15)) => { if (yy < 50) { page = pdf.addPage([595, 842]); yy = 800; } page.drawText(clean(s), { x, y: yy, size, font: f, color: col }); };
+  const row = (l, r, f = font, col) => { txt(l, 10, f); const w = f.widthOfTextAtSize(clean(r), 10); page.drawText(clean(r), { x: 555 - w, y: yy, size: 10, font: f, color: col || rgb(.1, .1, .15) }); yy -= 15; };
+  const head = s => { yy -= 10; if (yy < 90) { page = pdf.addPage([595, 842]); yy = 800; } page.drawRectangle({ x: 36, y: yy - 4, width: 523, height: 20, color: rgb(.31, .27, .9) }); page.drawText(clean(s), { x: 44, y: yy + 1, size: 11, font: bold, color: rgb(1, 1, 1) }); yy -= 24; };
+  page.drawRectangle({ x: 0, y: 790, width: 595, height: 52, color: rgb(.31, .27, .9) });
+  page.drawText(clean(`Jahresbericht ${y} - Mein Leben`), { x: 40, y: 810, size: 20, font: bold, color: rgb(1, 1, 1) }); yy = 765;
+  const R = real(S.money.filter(m => (m.date || '').startsWith(String(y))));
+  const inc = R.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), out = R.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
+  head('Überblick'); row('Einnahmen', eur(inc)); row('Ausgaben', eur(out)); row('Gewinn / übrig', eur(inc - out), bold); row('Sparquote', (inc ? Math.round((inc - out) / inc * 100) : 0) + ' %');
+  const byCat = sign => { const o = {}; for (const m of R) if ((m.amountCents > 0) === (sign > 0)) o[m.category] = (o[m.category] || 0) + Math.abs(m.amountCents); return Object.entries(o).sort((a, b) => b[1] - a[1]); };
+  head('Einnahmen nach Kategorie'); for (const [c, v] of byCat(1)) row(c, eur(v));
+  head('Ausgaben nach Kategorie'); for (const [c, v] of byCat(-1)) row(c, eur(v));
+  head('Monate'); for (let i = 1; i <= 12; i++) { const p = `${y}-${pad(i)}`, r = R.filter(m => m.date.startsWith(p)); const a = r.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), b = r.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0); if (a || b) row(monthName(p), `+${eur(a)}   -${eur(b)}   = ${eur(a - b)}`); }
+  const sold = S.sales.filter(x => x.status === 'verkauft' && (x.soldDate || '').startsWith(String(y)));
+  head('Verkauf'); row('Verkäufe', String(sold.length)); row('Umsatz', eur(sold.reduce((s, x) => s + (x.soldCents || 0), 0))); row('Gewinn (wo Einkauf erfasst)', eur(sold.reduce((s, x) => s + saleProfit(x), 0)));
+  const goals = metaGet('goals', []); if (goals.length) { head('Sparen'); for (const g of goals) row(`${g.name}${g.konto ? ' (' + g.konto + ')' : ''}`, `${eur(g.saved || 0)} von ${eur(g.target || 0)}`); }
+  const debts = metaGet('debts', []).map(x => [x, Math.max(0, x.amount - (x.pays || []).reduce((s, p) => s + p.c, 0))]).filter(([, r]) => r);
+  if (debts.length) { head('Offene Schulden / Forderungen'); for (const [x, r] of debts) row(`${x.dir === 'mir' ? 'schuldet mir' : 'ich schulde'}: ${x.person}`, eur(r)); }
+  const T = S.tax.filter(t => t.year === y); if (T.length) { head(`Steuer ${y}`); for (const t of T) row(t.title.slice(0, 70), t.amountCents ? eur(t.amountCents) : 'offen'); }
+  head('Verträge (feste Kosten)'); for (const c of S.contracts.filter(c => monthly(c))) row(`${c.name} (${c.company || ''})`.slice(0, 70), eur(monthly(c)) + '/Mon.');
+  showFile(new Blob([await pdf.save()], { type: 'application/pdf' }), `Jahresbericht-${y}.pdf`, true);
+}
+
+/* ---------- 9: Personen-Ordner (Yanis) ---------- */
+const PLOG_KINDS = { arzt: '🩺 Arzt / U-Untersuchung', impfung: '💉 Impfung', kita: '🏫 Kita / Schule', krank: '🤒 Krankheit', foto: '📷 Erinnerung', sonst: '📝 Sonstiges' };
+function vPerson(pid) {
+  pid = pid || 'yanis'; const name = pid === 'yanis' ? 'Yanis' : pid;
+  const log = [...metaGet('person-' + pid, [])].sort((a, b) => b.date.localeCompare(a.date));
+  const cons = S.contracts.filter(c => c.person === pid);
+  const dl = S.deadlines.filter(d => !d.done && new RegExp(name, 'i').test(d.title)).sort((a, b) => a.due.localeCompare(b.due));
+  const docs = S.docs.filter(d => d.personId === pid);
+  return {
+    title: `👦 ${name}`, back: '#/home',
+    body: `<section class="card"><h2>Termine</h2>${dl.length ? `<ul class="list">${dl.map(d => `<li><a href="#/frist-edit/${d.id}"><span class="date">${fd(d.due)}</span><span><b>${esc(d.title)}</b></span></a></li>`).join('')}</ul>` : '<p class="muted small">Keine offenen Termine.</p>'}</section>
+    <section class="card"><h2>Verträge (Kita, Versicherung …)</h2>${cons.length ? `<ul class="list">${cons.map(c => `<li><a href="#/vertrag/${c.id}"><span class="grow"><b>${esc(c.name)}</b><small>${esc(c.company || '')}</small></span><span class="amt">${c.premiumCents ? eur(c.premiumCents) : ''}</span></a></li>`).join('')}</ul>` : '<p class="muted small">–</p>'}</section>
+    <section class="card"><h2>Verlauf</h2>${log.length ? `<ul class="list">${log.map(x => `<li><span class="date">${fd(x.date)}</span><span class="grow"><b>${esc(PLOG_KINDS[x.kind]?.split(' ')[0] || '')} ${esc(x.title)}</b>${x.note ? `<small>${esc(x.note)}</small>` : ''}</span><button class="icon" data-act="delMeta" data-meta="person-${pid}" data-id="${x.id}">🗑️</button></li>`).join('')}</ul>` : '<p class="muted small">Noch nichts eingetragen – z. B. U-Untersuchungen, Impfungen, Kita-Infos.</p>'}</section>
+    <details class="card" ${log.length ? '' : 'open'}><summary>➕ Eintrag</summary><form class="form" data-plog="${pid}">
+      <label class="field"><span>Art</span><select name="kind">${Object.entries(PLOG_KINDS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+      <label class="field"><span>Was?</span><input name="title" required placeholder="z. B. U9, Masern-Impfung, Elterngespräch"></label>
+      <label class="field"><span>Datum</span><input name="date" type="date" value="${today()}"></label>
+      <label class="field"><span>Notiz</span><input name="note"></label>
+      <label class="field"><span>Nächster Termin (optional → Kalender)</span><input name="next" type="date"></label>
+      <button class="btn primary">Speichern</button></form></details>
+    <section class="card"><h2>Dokumente (${docs.length})</h2>${docs.length ? `<ul class="list">${docs.map(d => docRow(d)).join('')}</ul>` : '<p class="muted small">Impfpass, U-Heft, Kita-Vertrag, Geburtsurkunde … als Foto/PDF.</p>'}${uploadButtons(new URLSearchParams({ personId: pid }).toString())}</section>`,
+  };
+}
+
+/* ---------- 10: Auto ---------- */
+const AUTO_KINDS = { tanken: '⛽ Tanken / Laden', werkstatt: '🔧 Werkstatt', reifen: '🛞 Reifen', waesche: '🧽 Wäsche', parken: '🅿️ Parken / Maut', sonst: '📝 Sonstiges' };
+function vAuto() {
+  const v = metaGet('auto', {}), log = [...metaGet('autoLog', [])].sort((a, b) => b.date.localeCompare(a.date)), y = String(new Date().getFullYear());
+  const auto = real(S.money).filter(m => m.category === 'Auto & Mobilität' && m.date.startsWith(y) && m.amountCents < 0);
+  const sumBank = auto.reduce((s, m) => s - m.amountCents, 0), sumLog = log.filter(x => x.date.startsWith(y)).reduce((s, x) => s + x.cents, 0);
+  return {
+    title: '🚗 Auto', back: '#/home',
+    body: `<section class="card grid2"><div><small>Auto-Kosten ${y} (Konto)</small><b class="neg">${eur(sumBank)}</b></div><div><small>Selbst erfasst ${y}</small><b class="neg">${eur(sumLog)}</b></div></section>
+    <form class="card form" data-autoinfo><h2>Fahrzeug</h2>
+      <label class="field"><span>Auto</span><input name="car" value="${esc(v.car || '')}" placeholder="z. B. Firmenwagen Peugeot 508"></label>
+      <label class="field"><span>Kennzeichen</span><input name="plate" value="${esc(v.plate || '')}"></label>
+      <label class="field"><span>TÜV / HU fällig</span><input name="tuev" type="date" value="${esc(v.tuev || '')}"></label>
+      <label class="field"><span>Nächster Reifenwechsel</span><input name="tires" type="date" value="${esc(v.tires || '')}"></label>
+      <label class="field"><span>Nächste Inspektion</span><input name="service" type="date" value="${esc(v.service || '')}"></label>
+      <label class="field"><span>Notiz (Firmenwagen-Regeln, Tankkarte …)</span><input name="note" value="${esc(v.note || '')}"></label>
+      <button class="btn primary">Speichern & Erinnerungen setzen</button></form>
+    <details class="card"><summary>➕ Tanken / Werkstatt / Quittung erfassen</summary><form class="form" data-autolog>
+      <label class="field"><span>Art</span><select name="kind">${Object.entries(AUTO_KINDS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      <label class="field"><span>Datum</span><input name="date" type="date" value="${today()}"></label>
+      <label class="field"><span>Betrag (€)</span><input name="cost" inputmode="decimal"></label>
+      <label class="field"><span>km-Stand</span><input name="km" inputmode="numeric"></label>
+      <label class="field"><span>Notiz</span><input name="note"></label><button class="btn primary">Speichern</button></form></details>
+    ${log.length ? `<section class="card"><h2>Fahrtenbuch & Quittungen</h2><ul class="list">${log.map(x => `<li><span class="date">${fd(x.date)}</span><span class="grow"><b>${esc(AUTO_KINDS[x.kind] || x.kind)}</b><small>${x.km ? x.km.toLocaleString('de-DE') + ' km · ' : ''}${esc(x.note)}</small></span><span class="amt neg">${x.cents ? eur(x.cents) : ''}</span><button class="icon" data-act="delMeta" data-meta="autoLog" data-id="${x.id}">🗑️</button></li>`).join('')}</ul></section>` : ''}
+    <section class="card"><h2>Vom Konto (${auto.length})</h2><ul class="list">${auto.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 30).map(m => `<li><a href="#/geld-edit/${m.id}"><span class="date">${fd(m.date).slice(0, 6)}</span><span><b>${esc(m.name)}</b></span><span class="amt neg">${eur(m.amountCents)}</span></a></li>`).join('')}</ul></section>
+    <section class="card"><h2>Quittungen (Fotos)</h2>${S.docs.filter(d => d.personId === 'auto').map(d => docRow(d)).join('') || '<p class="muted small">Tankquittungen, Werkstattrechnungen …</p>'}${uploadButtons(new URLSearchParams({ personId: 'auto' }).toString())}</section>`,
+  };
+}
+
+/* ---------- 11: Ausweise & Dokumente mit Ablaufdatum ---------- */
+const ID_TYPES = ['Personalausweis', 'Reisepass', 'Führerschein', 'Aufenthaltstitel', 'Kinderreisepass', 'Krankenversicherungskarte', 'Bankkarte', 'Sonstiges'];
+function vIds(_, q) {
+  const l = [...metaGet('idDocs', [])].sort((a, b) => (a.until || '9').localeCompare(b.until || '9')), e = q.get('edit') ? l.find(x => x.id === q.get('edit')) : null, t = today();
+  const st = u => !u ? '' : u < t ? '<span class="badge late">abgelaufen</span>' : u <= addDays(t, 90) ? '<span class="badge warnb">bald</span>' : '<span class="badge okb">gültig</span>';
+  return {
+    title: '🪪 Ausweise & Fristen', back: '#/home',
+    body: `<p class="muted pad small">Nur Art, Person und Ablaufdatum – keine Ausweisnummern nötig. 3 Monate vorher kommt eine Erinnerung im Kalender.</p>
+    <section class="card">${l.length ? `<ul class="list">${l.map(x => `<li><a href="#/ausweise?edit=${x.id}"><span class="grow"><b>${esc(x.type)} · ${esc(x.person)}</b><small>gültig bis ${x.until ? fd(x.until) : '–'}${x.note ? ' · ' + esc(x.note) : ''}</small></span>${st(x.until)}</a><button class="icon" data-act="delMeta" data-meta="idDocs" data-id="${x.id}">🗑️</button></li>`).join('')}</ul>` : '<p class="muted">Noch nichts eingetragen. Tipp: Nach der Einbürgerung den neuen deutschen Personalausweis und Reisepass eintragen.</p>'}</section>
+    <details class="card" ${e || !l.length ? 'open' : ''}><summary>${e ? 'Bearbeiten' : '➕ Dokument hinzufügen'}</summary><form class="form" data-iddoc="${e?.id || ''}">
+      <label class="field"><span>Art</span><select name="type">${ID_TYPES.map(x => `<option ${x === e?.type ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      <label class="field"><span>Person</span><input name="person" list="idppl" value="${esc(e?.person || 'Jo')}"><datalist id="idppl"><option value="Jo"><option value="Ines"><option value="Yanis"></datalist></label>
+      <label class="field"><span>Gültig bis</span><input name="until" type="date" value="${esc(e?.until || '')}" required></label>
+      <label class="field"><span>Notiz</span><input name="note" value="${esc(e?.note || '')}"></label>
+      <button class="btn primary">Speichern</button></form></details>`,
   };
 }

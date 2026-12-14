@@ -381,7 +381,7 @@ const Store = {
     const encBytes = await aesEncrypt(this.dek, new Uint8Array(bytes));
     this.pending.set(id, encBytes);
     await idb.set('f:' + id, encBytes);
-    const doc = { id, title: name, mime, size: bytes.byteLength, added: todayStr(), contractId: link.contractId || '', claimId: link.claimId || '', taxId: link.taxId || '', kind: link.kind || '', saleId: link.saleId || '', year: link.year ? Number(link.year) : '', driveId: '', u: Date.now() };
+    const doc = { id, title: name, mime, size: bytes.byteLength, added: todayStr(), contractId: link.contractId || '', claimId: link.claimId || '', taxId: link.taxId || '', kind: link.kind || '', saleId: link.saleId || '', personId: link.personId || '', year: link.year ? Number(link.year) : '', driveId: '', u: Date.now() };
     this.state.docs.push(doc);
     this.changed();
     return doc;
