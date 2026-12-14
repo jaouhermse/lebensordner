@@ -190,6 +190,8 @@ const SPECS = {
     { k: 'pKa', label: 'Kleinanzeigen', t: 'check' },
     { k: 'specs', label: 'Technische Daten', t: 'area' },
     { k: 'desc', label: 'Beschreibung / Zubehör / Mängel', t: 'area' },
+    { k: 'partner', label: '50 % gehören an …', t: 'select', o: v => ['', ...salePartners()].map(p => `<option value="${esc(p)}" ${p === (v || '') ? 'selected' : ''}>${p ? esc(p) + ' (50 %)' : 'niemand – gehört mir allein'}</option>`).join('') },
+    { k: 'partnerPaid', label: 'Anteil an Partner schon bezahlt', t: 'check' },
     { k: 'soldCents', label: 'Verkauft für (€)', t: 'money' },
     { k: 'soldDate', label: 'Verkauft am', t: 'date' },
     { k: 'buyer', label: 'Käufer / Plattform' },
@@ -869,7 +871,7 @@ document.addEventListener('submit', async e => {
   if (f.dataset.goal !== undefined) {
     e.preventDefault();
     const d = new FormData(f), goals = [...metaGet('goals', [])];
-    const g = { id: f.dataset.goal || rid(), name: String(d.get('name') || 'Sparziel').trim(), target: Math.abs(parseEuro(String(d.get('target') || '0'))) || 0, monthly: Math.abs(parseEuro(String(d.get('monthly') || '0'))) || 0, until: String(d.get('until') || ''), icon: String(d.get('icon') || '🎯') };
+    const g = { id: f.dataset.goal || rid(), name: String(d.get('name') || 'Sparziel').trim(), target: Math.abs(parseEuro(String(d.get('target') || '0'))) || 0, monthly: Math.abs(parseEuro(String(d.get('monthly') || '0'))) || 0, until: String(d.get('until') || ''), icon: String(d.get('icon') || '🎯'), konto: String(d.get('konto') || '').trim() };
     const i = goals.findIndex(x => x.id === g.id); if (i >= 0) goals[i] = { ...goals[i], ...g }; else goals.push({ ...g, saved: 0, log: [] });
     Store.save('meta', { id: 'goals', value: goals }); S = Store.state; toast('Sparziel gespeichert'); go('#/sparen'); return;
   }
@@ -976,6 +978,11 @@ document.addEventListener('change', async e => {
     try { await uploadFiles([...inp.files], new URLSearchParams(inp.dataset.upload)); reload(); }
     catch (err) { toast(err.message, true); }
     inp.value = '';
+  }
+  if (inp.dataset.saleshot !== undefined && inp.files?.length) {
+    const files = [...inp.files]; inp.value = '';
+    try { await saleFromShots(files); } catch (err) { toast(err.message, true); }
+    return;
   }
   if (inp.dataset.taximport !== undefined && inp.files?.length) {
     const files = [...inp.files]; inp.value = '';
@@ -1154,6 +1161,11 @@ document.addEventListener('click', async e => {
     else if (a === 'saleText') {
       const x = byId('sales', b.dataset.id), txt = saleText(x);
       try { await navigator.clipboard.writeText(txt); toast('Anzeigentext kopiert 📋'); } catch { prompt('Text kopieren:', txt); }
+    }
+    else if (a === 'partnerPay') {
+      const p = b.dataset.p; if (!confirm(`Alles an ${p} als bezahlt markieren?`)) return;
+      for (const x of Store.state.sales) if (x.partner === p && x.status === 'verkauft' && !x.partnerPaid) Store.save('sales', { ...x, partnerPaid: true });
+      S = Store.state; toast(`${p}: bezahlt ✅`); route();
     }
     else if (a === 'gmConnect') {
       try { await Store.B.gmailConnect(); toast('Gmail verbunden'); await gmailSearch(); } catch (err) { toast(err.message, true); }
@@ -1396,7 +1408,7 @@ function vSparen(_, q) {
     const p = g.target ? Math.min(100, Math.round((g.saved || 0) / g.target * 100)) : 0, rest = Math.max(0, (g.target || 0) - (g.saved || 0));
     const eta = g.monthly && rest ? (() => { const d = new Date(); d.setMonth(d.getMonth() + Math.ceil(rest / g.monthly)); return monthName(`${d.getFullYear()}-${pad(d.getMonth() + 1)}`); })() : '';
     const need = g.until && rest ? (() => { const [yy, mm] = g.until.split('-').map(Number), now = new Date(); const n = Math.max(1, (yy - now.getFullYear()) * 12 + (mm - 1 - now.getMonth())); return Math.ceil(rest / n); })() : 0;
-    return `<section class="card goal"><div class="split"><h2>${esc(g.icon || '🎯')} ${esc(g.name)}</h2><span><a class="icon" href="#/sparen?edit=${g.id}">✏️</a><button class="icon" data-act="delGoal" data-id="${g.id}">🗑️</button></span></div>
+    return `<section class="card goal"><div class="split"><h2>${esc(g.icon || '🎯')} ${esc(g.name)}${g.konto ? ` <small class="muted">· ${esc(g.konto)}</small>` : ''}</h2><span><a class="icon" href="#/sparen?edit=${g.id}">✏️</a><button class="icon" data-act="delGoal" data-id="${g.id}">🗑️</button></span></div>
       <div class="split"><b class="pos">${eur(g.saved || 0)}</b><span class="muted">von ${eur(g.target || 0)}</span></div><div class="prog big"><i style="width:${p}%"></i></div>
       <small class="muted">${p} % · noch ${eur(rest)}${g.monthly ? ` · ${eur(g.monthly)}/Monat → fertig ca. ${esc(eta)}` : ''}${need ? ` · für ${esc(g.until)} nötig: ${eur(need)}/Monat` : ''}</small>
       <form class="row" data-deposit="${g.id}"><input name="amt" inputmode="decimal" placeholder="Betrag (− für Entnahme)" style="flex:1"><button class="btn small primary">🐷 Einzahlen</button></form></section>`;
@@ -1404,6 +1416,7 @@ function vSparen(_, q) {
   const e = edit ? goals.find(g => g.id === edit) || {} : null;
   const formHtml = `<details class="card" ${e || !goals.length ? 'open' : ''}><summary>${e?.id ? 'Sparziel bearbeiten' : '➕ Neues Sparziel'}</summary><form class="form" data-goal="${e?.id || ''}">
     <label class="field"><span>Wofür?</span><input name="name" value="${esc(e?.name || '')}" placeholder="z. B. Notgroschen, Urlaub Tunesien, Auto" required></label>
+    <label class="field"><span>Konto (wo liegt das Geld?)</span><input name="konto" list="sparkonten" value="${esc(e?.konto || '')}" placeholder="z. B. C24 Pocket Urlaub, PSD Tagesgeld, Bargeld"><datalist id="sparkonten">${[...new Set([...goals.map(g => g.konto).filter(Boolean), 'C24 Pocket', 'PSD Tagesgeld', 'Bargeld', 'Depot'])].map(k => `<option value="${esc(k)}">`).join('')}</datalist></label>
     <label class="field"><span>Symbol</span><input name="icon" value="${esc(e?.icon || '🎯')}" maxlength="4"></label>
     <label class="field"><span>Ziel (€)</span><input name="target" inputmode="decimal" value="${e?.target ? (e.target / 100).toFixed(0) : ''}" placeholder="z. B. 5000"></label>
     <label class="field"><span>Sparrate pro Monat (€)</span><input name="monthly" inputmode="decimal" value="${e?.monthly ? (e.monthly / 100).toFixed(0) : ''}" placeholder="z. B. 200"></label>
@@ -1413,6 +1426,7 @@ function vSparen(_, q) {
     title: 'Sparen',
     body: `<section class="card grid3"><div><small>Gespart gesamt</small><b class="pos">${eur(total)}</b></div><div><small>Übrig ${y}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div><div><small>Sparquote</small><b>${rate} %</b></div></section>
     <p class="muted pad small">Sparquote = was von deinen Einnahmen ${y} übrig bleibt (ohne Umbuchungen). Im Schnitt ${eur(Math.round((inc - out) / months))} pro Monat.${pocket.length ? ` C24-Pockets ${y}: ${pocketNet >= 0 ? '+' : ''}${eur(pocketNet)} netto in ${pocket.length} Umbuchungen.` : ''}</p>
+    ${(() => { const ks = [...new Set(goals.map(g => g.konto || 'Ohne Konto'))]; return ks.length > 1 || (ks[0] && ks[0] !== 'Ohne Konto') ? `<section class="card"><h2>Konten</h2><ul class="list">${ks.map(k => { const gs = goals.filter(g => (g.konto || 'Ohne Konto') === k); const s = gs.reduce((a, g) => a + (g.saved || 0), 0), t = gs.reduce((a, g) => a + (g.target || 0), 0); return `<li><span class="grow"><b>🏦 ${esc(k)}</b><small>${gs.length} Ziel${gs.length > 1 ? 'e' : ''}: ${esc(gs.map(g => g.name).join(', '))}</small><span class="prog"><i style="width:${t ? Math.min(100, Math.round(s / t * 100)) : 0}%"></i></span></span><span class="amt pos">${eur(s)}<small class="inl"> / ${eur(t)}</small></span></li>`; }).join('')}</ul></section>` : ''; })()}
     ${goals.map(goalCard).join('')}
     ${formHtml}
     <details class="card"><summary>💡 Tipps</summary><ul class="small"><li>Notgroschen zuerst: ca. 3 Netto-Monatsgehälter.</li><li>Sparrate als Dauerauftrag direkt nach dem Gehalt (z. B. in einen C24-Pocket).</li><li>Unter <a href="#/abos">Abos</a> und <a href="#/budget">Budget</a> findest du, wo Geld frei wird.</li></ul></details>`,
@@ -1437,8 +1451,10 @@ function vSales(_, q) {
   return {
     title: 'Verkaufen', fab: '#/verkauf-edit/neu',
     body: `<section class="card grid3"><div><small>Im Verkauf</small><b>${online.length}</b></div><div><small>Wert (Angebot)</small><b>${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))}</b></div><div><small>Verkauft</small><b class="pos">${eur(sold.reduce((s, x) => s + (x.soldCents || 0), 0))}</b></div></section>
+    <div class="row quick"><label class="btn primary">📸 Screenshot einer Anzeige lesen<input class="vh" type="file" accept="image/*" multiple data-saleshot></label></div>
+    ${partnerCard(all)}
     <div class="chips">${['aktiv', 'verkauft', 'alle'].map(k => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${{ aktiv: 'Im Verkauf', verkauft: 'Verkauft', alle: 'Alle' }[k]}</a>`).join('')}</div>
-    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
+    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.partner ? ' · 50 % ' + esc(x.partner) : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
     <p class="muted pad small">Tipp: Bei „Preis prüfen“ siehst du, wofür gleiche Geräte bei eBay wirklich verkauft wurden. Einnahmen aus gelegentlichen privaten Verkäufen sind in der Regel steuerfrei (Ausnahmen z. B. bei Verkauf innerhalb eines Jahres nach Kauf über der Freigrenze) – im Zweifel prüfen.</p>`,
     after: hydrateThumbs,
   };
@@ -1541,4 +1557,47 @@ async function gmailImport() {
     r.done = true;
   }
   S = Store.state; toast(`${n} Belege gespeichert${folder ? ' + in Google Drive' : ' (Drive: bitte „Verbinden“ und nochmal)'} ✅`); route();
+}
+
+/* Partner-Anteile & Screenshot-Erkennung */
+const salePartners = () => metaGet('salePartners', ['OZK', 'BBB', 'JB']);
+function partnerCard(all) {
+  const ps = salePartners(); if (!ps.length) return '';
+  const rows = ps.map(p => {
+    const mine = all.filter(x => x.partner === p);
+    const owe = mine.filter(x => x.status === 'verkauft' && !x.partnerPaid).reduce((s, x) => s + Math.round((x.soldCents || 0) / 2), 0);
+    const paid = mine.filter(x => x.status === 'verkauft' && x.partnerPaid).reduce((s, x) => s + Math.round((x.soldCents || 0) / 2), 0);
+    const open = mine.filter(x => x.status !== 'verkauft').reduce((s, x) => s + Math.round((x.priceCents || 0) / 2), 0);
+    return { p, owe, paid, open, n: mine.length };
+  }).filter(r => r.n);
+  if (!rows.length) return '';
+  const tot = rows.reduce((s, r) => s + r.owe, 0);
+  return `<section class="card"><div class="split"><h2>Anteile (50 %)</h2><b class="${tot ? 'neg' : 'pos'}">${tot ? 'du schuldest ' + eur(tot) : 'alles bezahlt'}</b></div>
+    <ul class="list">${rows.map(r => `<li><span class="grow"><b>${esc(r.p)}</b><small>${r.n} Geräte · schon bezahlt ${eur(r.paid)}${r.open ? ` · noch im Verkauf: ca. ${eur(r.open)}` : ''}</small></span><span class="amt ${r.owe ? 'neg' : 'pos'}">${eur(r.owe)}</span>${r.owe ? `<button class="btn small" data-act="partnerPay" data-p="${esc(r.p)}">bezahlt</button>` : ''}</li>`).join('')}</ul></section>`;
+}
+function parseListing(text) {
+  const t = text.replace(/\r/g, '');
+  const low = t.toLowerCase();
+  const platform = /vinted/.test(low) ? 'vinted' : /kleinanzeigen|ebay-kleinanzeigen|\bvb\b|anzeige aufgeben|verhandlungsbasis/.test(low) ? 'ka' : /ebay|sofort-kaufen|gebote|preisvorschlag|versand.*ebay/.test(low) ? 'ebay' : '';
+  const prices = [...t.matchAll(/(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{2})?)\s?(?:€|eur\b)/gi)].map(m => Math.round(Number(m[1].replace(/\.(?=\d{3})/g, '').replace(',', '.')) * 100)).filter(c => c >= 100 && c < 1e8);
+  const lines = t.split('\n').map(l => l.trim()).filter(l => l.length > 6 && !/€|kleinanzeigen|vinted|ebay|^\d+[:.]\d+|uhr|versand|nachricht|merken|teilen|anzeige|zurück|suche|angebot/i.test(l));
+  const title = (lines.sort((x, y) => (/[a-z].*\d|\d.*[a-z]/i.test(y) ? 1 : 0) - (/[a-z].*\d|\d.*[a-z]/i.test(x) ? 1 : 0))[0] || 'Gerät aus Screenshot').slice(0, 90);
+  const kind = /laptop|notebook|thinkpad|macbook|elitebook|latitude/i.test(t) ? 'laptop' : /iphone|galaxy|pixel|handy|smartphone|ipad|tablet/i.test(t) ? 'handy' : /monitor|bildschirm|display/i.test(t) ? 'monitor' : /router|fritz|switch|access point|ubiquiti/i.test(t) ? 'netzwerk' : /drucker|printer/i.test(t) ? 'drucker' : /ssd|ram|ddr|grafikkarte|gpu|cpu|festplatte/i.test(t) ? 'komponente' : /playstation|xbox|nintendo|switch/i.test(t) ? 'konsole' : /pc|desktop|tower|mini-pc/i.test(t) ? 'pc' : 'zubehoer';
+  const sold = /verkauft|reserviert/i.test(t) ? (/verkauft/i.test(t) ? 'verkauft' : 'reserviert') : 'online';
+  return { platform, priceCents: prices[0] || 0, title, kind, status: sold };
+}
+async function saleFromShots(files) {
+  let last = null;
+  for (const [i, f] of files.entries()) {
+    toast(`Lese Screenshot ${i + 1}/${files.length} … (beim ersten Mal ca. 20 s)`);
+    const blob = await shrink(f);
+    const text = await ocrText(blob);
+    const r = parseListing(text);
+    const x = Store.save('sales', { title: r.title, kind: r.kind, condition: 'gut', priceCents: r.priceCents, status: r.status, pVinted: r.platform === 'vinted', pEbay: r.platform === 'ebay', pKa: r.platform === 'ka' || !r.platform, desc: '', specs: '', partner: '', ocr: text.slice(0, 1500) });
+    await Store.addDoc(await blob.arrayBuffer(), `Screenshot-${today()}.jpg`, blob.type || 'image/jpeg', { saleId: x.id });
+    last = x;
+    toast(`Erkannt: ${({ vinted: 'Vinted', ebay: 'eBay', ka: 'Kleinanzeigen' })[r.platform] || 'Plattform?'} · ${r.priceCents ? eur(r.priceCents) : 'Preis?'} – bitte kurz prüfen`);
+  }
+  S = Store.state;
+  if (files.length === 1 && last) go('#/verkauf-edit/' + last.id); else route();
 }
