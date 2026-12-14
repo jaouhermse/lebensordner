@@ -607,6 +607,7 @@ function vTax(_, q) {
     </section>
     <a class="card linkcard big" href="#/gmail-belege?j=${y}">📧 <b>Rechnungen aus Gmail importieren</b><small class="muted"> – suchen, auswählen, selbst zuordnen ›</small></a>
     ${elsterCard(y)}
+    ${taxTipsCard(y)}
     <div class="row quick"><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
     <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
@@ -881,6 +882,10 @@ document.addEventListener('submit', async e => {
     const c = parseEuro(String(new FormData(f).get('amt') || '')); if (Number.isNaN(c) || !c) return toast('Betrag eingeben', true);
     const goals = metaGet('goals', []).map(g => g.id === f.dataset.deposit ? { ...g, saved: (g.saved || 0) + c, log: [...(g.log || []), { d: today(), c }].slice(-50) } : g);
     Store.save('meta', { id: 'goals', value: goals }); S = Store.state; toast(c > 0 ? 'Eingezahlt 🐷' : 'Entnommen'); route(); return;
+  }
+  if (f.dataset.taxnotes !== undefined) {
+    e.preventDefault();
+    Store.save('meta', { id: 'taxNotes' + f.dataset.taxnotes, value: String(new FormData(f).get('n') || '') }); S = Store.state; toast('Notiz gespeichert'); return;
   }
   if (f.dataset.budget !== undefined) {
     e.preventDefault();
@@ -1661,4 +1666,19 @@ async function taxPdf(year, form) {
   const out = await pdf.save();
   const name = `Steuer-${year}${form ? '-' + form.replace(/[^\p{L}\p{N}]+/gu, '-') : ''}.pdf`;
   showFile(new Blob([out], { type: 'application/pdf' }), name, true);
+}
+
+/* ---------- Tipps für die Steuererklärung ----------
+ * Allgemeine Hinweise stehen hier; persönliche Tipps liegen verschlüsselt in den eigenen Daten (meta „taxTips<Jahr>“). */
+const TAX_TIPS_GENERAL = [
+  ['📅', 'Abgabe', 'Ohne Steuerberater/Lohnsteuerhilfeverein: Abgabe bis 31. Juli des Folgejahres in Mein ELSTER. Auf die Lohnsteuerbescheinigung warten (kommt meist im Februar).'],
+  ['🧾', 'Belegabruf', 'In ELSTER den Belegabruf nutzen – Lohndaten, Kranken- und Rentenbeiträge werden automatisch übernommen.'],
+  ['📎', 'Belege', 'Belege nur hochladen, wenn das Finanzamt sie verlangt – aber 4 Jahre aufheben. Hier: „📄 PDF“ pro Anlage.'],
+];
+function taxTipsCard(y) {
+  const own = metaGet('taxTips' + y, []), tips = [...own, ...TAX_TIPS_GENERAL], note = metaGet('taxNotes' + y, '');
+  return `<details class="card tips"><summary>💡 Tipps für die Steuererklärung ${y} (${tips.length})</summary>
+    <ul class="tiplist">${tips.map(([i, h, t]) => `<li><span>${esc(i)}</span><div><b>${esc(h)}</b><small>${esc(t)}</small></div></li>`).join('')}</ul>
+    <form data-taxnotes="${y}" class="form"><label class="field"><span>📝 Eigene Notizen – damit ich nichts vergesse</span><textarea name="n" rows="4" placeholder="z. B. Brille gekauft, Fortbildung im März …">${esc(note)}</textarea></label><button class="btn small" type="submit">Speichern</button></form>
+    <p class="muted small">Keine Steuerberatung – im Zweifel ELSTER-Hilfe oder Lohnsteuerhilfeverein fragen.</p></details>`;
 }

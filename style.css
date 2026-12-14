@@ -185,3 +185,5 @@ button.chip{border:1px solid var(--line,#ddd);background:none;font:inherit}
 .gimg{border:0;padding:0;background:none}.gimg img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;background:#f1f5f9}
 .row.wrap{flex-wrap:wrap}
 .linkcard.big{font-size:16px;padding:14px;background:#eef2ff}
+.tiplist{list-style:none;padding:0;margin:8px 0}.tiplist li{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid #eef2f7}
+.tiplist li>span{font-size:20px}.tiplist small{display:block;color:#475569;margin-top:2px}
