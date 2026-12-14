@@ -1544,6 +1544,7 @@ async function gmailSearch() {
       const subject = h('subject'), date = new Date(Number(msg.internalDate)).toISOString().slice(0, 10);
       const g = gmGuess(`${from} ${subject} ${p.filename}`);
       const done = S.docs.some(d => d.gmailAtt === m.id + '/' + p.filename);
+      if (date < `${new Date().getFullYear()}-01-01`) continue;   // nur ab dem aktuellen Jahr
       rows.push({ id: m.id, att: p.body.attachmentId, file: p.filename, from, subject, date, cat: g.cat, taxId: g.taxId, sel: !done && g.cat !== 'sonstiges', done });
     }
   }
