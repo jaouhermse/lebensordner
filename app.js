@@ -38,8 +38,8 @@ const typeLabel = c => CONTRACT_TYPES[c.type]?.[0] || CONTRACT_CATS[c.category] 
 const typeOpts = v => `<optgroup label="Versicherungen">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] === 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup><optgroup label="Verträge">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] !== 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup>`;
 const INTERVALS = { monatlich: ['monatlich', 1], vierteljaehrlich: ['vierteljährlich', 3], halbjaehrlich: ['halbjährlich', 6], jaehrlich: ['jährlich', 12] };
 const CLAIM_STATUS = { offen: 'offen', bearbeitung: 'in Bearbeitung', abgelehnt: 'abgelehnt', erledigt: 'erledigt' };
-const MONEY_OUT = ['Wohnen', 'Strom & Gas', 'Lebensmittel', 'Drogerie', 'Restaurant & Lieferdienst', 'Auto & Mobilität', 'Bus & Bahn', 'Versicherungen', 'Kind', 'Kita & Schule', 'Gesundheit', 'Handy & Internet', 'Streaming & Abos', 'Kleidung', 'Online-Shopping', 'Arbeitsmaterial', 'Elektronik', 'Haushalt & Möbel', 'Freizeit', 'Tabak & Kiosk', 'Urlaub', 'Geschenke', 'Spenden', 'Bildung', 'Gebühren & Bank', 'Kredit & Raten', 'Steuern', 'Sparen', 'Bargeld', 'Umbuchung', 'Sonstiges'];
-const MONEY_IN = ['Gehalt', 'Kindergeld', 'Elterngeld', 'Erstattung', 'Steuererstattung', 'Zinsen & Dividenden', 'Verkauf', 'Geschenk erhalten', 'Umbuchung (Eingang)', 'Sonstige Einnahme'];
+const MONEY_OUT = ['Wohnen', 'Strom & Gas', 'Lebensmittel', 'Drogerie', 'Restaurant & Lieferdienst', 'Auto & Mobilität', 'Bus & Bahn', 'Versicherungen', 'Kind', 'Kita & Schule', 'Gesundheit', 'Handy & Internet', 'Streaming & Abos', 'Kleidung', 'Online-Shopping', 'Arbeitsmaterial', 'Elektronik', 'Haushalt & Möbel', 'Freizeit', 'Tabak & Kiosk', 'Urlaub', 'Geschenke', 'Spenden', 'Familie & Freunde', 'Bildung', 'Gebühren & Bank', 'Kredit & Raten', 'Steuern', 'Sparen', 'Bargeld', 'Umbuchung', 'Sonstiges'];
+const MONEY_IN = ['Gehalt', 'Kindergeld', 'Elterngeld', 'Erstattung', 'Steuererstattung', 'Zinsen & Dividenden', 'Verkauf', 'Geschenk erhalten', 'Von Familie & Freunden', 'Umbuchung (Eingang)', 'Sonstige Einnahme'];
 const TAX_CATS = {
   wk_arbeitsmittel: ['Arbeitsmaterial / Arbeitsmittel (Schreibtisch, Laptop, Fachbuch …)', 'Anlage N – Werbungskosten'],
   wk_fahrt: ['Fahrtkosten / Dienstreisen', 'Anlage N – Werbungskosten'],
@@ -481,6 +481,7 @@ function vMoney(_, q) {
     <div class="row quick"><label class="btn primary">📥 Kontoauszug<input class="vh" type="file" accept=".csv,.txt,.pdf,text/csv,text/plain,application/pdf" data-bankimport></label>
       <a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
     <div class="row quick"><a class="btn" href="#/abos">🔁 Abos & feste Kosten</a><a class="btn" href="#/budget">🎯 Budget</a><a class="btn" href="#/geld-edit/neu?acct=Bargeld">💵 Bar</a>${per === 'j' ? `<button class="btn" data-act="yearPdf" data-year="${y}">📄 Jahresbericht</button>` : ''}</div>
+    ${(() => { const n = S.money.filter(isSonst).length; return n ? `<a class="card banner" href="#/sortieren">🏷️ <b>${n} Buchungen</b> in „Sonstiges“ – jetzt schnell sortieren ›</a>` : ''; })()}
     ${accCard}
     ${trend}
     <div class="chips">${chip({ f: 'alle', k: '' }, 'Alle', f === 'alle')}${chip({ f: 'ein', k: '' }, '+ Einnahmen', f === 'ein')}${chip({ f: 'aus', k: '' }, '− Ausgaben', f === 'aus')}${nX ? chip({ f: 'um', k: '' }, '🔁 Umbuchungen', f === 'um') : ''}</div>
@@ -594,6 +595,60 @@ function upsertRule(name, category) {
   const ex = S.rules.find(r => nk(r.match) === key);
   if (ex && ex.category === category) return;
   Store.save('rules', { ...(ex || {}), match: name, category });
+}
+/* ---------- Schnell sortieren (Sonstiges) ---------- */
+const isSonst = x => /^Sonstig/.test(x.category || '');
+const personLike = n => !!n && /^[A-Za-zÄÖÜäöüßéè_.-]+( [A-Za-zÄÖÜäöüßéè-]+){0,2}$/.test(n.trim()) && !/gmbh|\bag\b|ltd|limited|\bsa\b|\bse\b|markt|shop|service|bank|verlag|\bkv\b|stadt|apotheke|amazon|paypal|google|stripe|adyen|payone|sumup|zettle|groupon|temu|ebay|vinted|kleinanzeigen/i.test(n);
+let lastSort = null;
+function sortGroups(t) {
+  const g = new Map();
+  for (const x of S.money) {
+    if (!isSonst(x) || (t === 'in') !== (x.amountCents > 0)) continue;
+    const n = (x.name || x.purpose || 'Ohne Namen').replace(/\s*\(PayPal\)$/, '').trim();
+    const k = nk(n).slice(0, 16) || n;
+    if (!g.has(k)) g.set(k, { name: n, rows: [] });
+    g.get(k).rows.push(x);
+  }
+  return [...g.values()].map(v => ({ ...v, sum: v.rows.reduce((s, x) => s + x.amountCents, 0) })).sort((a, b) => b.rows.length - a.rows.length || Math.abs(b.sum) - Math.abs(a.sum));
+}
+function vSort(_, q) {
+  const t = q.get('t') === 'in' ? 'in' : 'out';
+  const groups = sortGroups(t), nOut = S.money.filter(x => isSonst(x) && x.amountCents < 0).length, nIn = S.money.filter(x => isSonst(x) && x.amountCents > 0).length;
+  const left = groups.reduce((s, v) => s + v.rows.length, 0);
+  const used = {};
+  for (const x of S.money) if (!isSonst(x) && !isXfer(x) && (t === 'in') === (x.amountCents > 0)) used[x.category] = (used[x.category] || 0) + 1;
+  const base = t === 'in' ? ['Verkauf', 'Erstattung', 'Von Familie & Freunden', 'Geschenk erhalten', 'Umbuchung (Eingang)'] : ['Familie & Freunde', 'Restaurant & Lieferdienst', 'Lebensmittel', 'Online-Shopping', 'Freizeit', 'Urlaub', 'Kind', 'Elektronik', 'Umbuchung'];
+  const quick = [...new Set([...base, ...Object.entries(used).sort((a, b) => b[1] - a[1]).map(x => x[0])])].filter(c => !/^Sonstig/.test(c)).slice(0, 14);
+  const all = t === 'in' ? MONEY_IN : MONEY_OUT;
+  const learn = localStorage.getItem('lo_sortrule') !== '0';
+  const card = (v, i) => {
+    const sug = personLike(v.name) ? (t === 'in' ? 'Von Familie & Freunden' : 'Familie & Freunde') : '';
+    const ids = v.rows.map(x => x.id).join(',');
+    const dates = [...new Set(v.rows.map(x => fd(x.date).slice(0, 6)))].slice(0, 4).join(', ') + (v.rows.length > 4 ? ' …' : '');
+    const acc = [...new Set(v.rows.map(x => x.acct).filter(Boolean))].join(', ');
+    const pur = v.rows.map(x => x.purpose).find(p => p && nk(p) !== nk(v.name)) || '';
+    return `<section class="card sortg"><div class="split"><b>${esc(v.name)}</b><span class="amt ${v.sum < 0 ? 'neg' : 'pos'}">${eur(v.sum)}</span></div>
+      <small class="muted">${v.rows.length}× · ${dates}${acc ? ' · ' + esc(acc) : ''}${pur ? '<br>' + esc(pur.slice(0, 80)) : ''}</small>
+      <div class="chips wrap">${(sug ? [sug, ...quick.filter(c => c !== sug)] : quick).map(c => `<button class="chip ${c === sug ? 'on' : ''}" data-act="sortSet" data-ids="${ids}" data-name="${esc(v.name)}" data-v="${esc(c)}">${esc(c)}</button>`).join('')}
+        <select class="chip" data-sortsel data-ids="${ids}" data-name="${esc(v.name)}"><option value="">andere …</option>${all.filter(c => !quick.includes(c) && !/^Sonstig/.test(c)).map(c => `<option>${esc(c)}</option>`).join('')}</select></div>
+      ${v.rows.length > 1 ? `<details><summary class="small">einzeln ansehen (${v.rows.length})</summary><ul class="list">${v.rows.map(x => `<li><a href="#/geld-edit/${x.id}"><span class="date">${fd(x.date).slice(0, 6)}</span><span><b>${esc(x.name || '')}</b><small>${esc((x.purpose || '').slice(0, 50))}</small></span><span class="amt ${x.amountCents < 0 ? 'neg' : 'pos'}">${eur(x.amountCents)}</span></a></li>`).join('')}</ul></details>` : ''}</section>`;
+  };
+  return {
+    title: 'Sortieren', back: '#/geld',
+    body: `<div class="chips"><a class="chip ${t === 'out' ? 'on' : ''}" href="#/sortieren">− Ausgaben (${nOut})</a><a class="chip ${t === 'in' ? 'on' : ''}" href="#/sortieren?t=in">+ Einnahmen (${nIn})</a></div>
+    <section class="card"><div class="split"><b>${left ? `Noch ${left} Buchungen in „${t === 'in' ? 'Sonstige Einnahme' : 'Sonstiges'}“` : 'Alles sortiert 🎉'}</b>${lastSort ? `<button class="btn small" data-act="sortUndo">↩ Rückgängig</button>` : ''}</div>
+      <small class="muted">Gleiche Händler sind zusammengefasst – ein Tipp sortiert alle. Hervorgehoben = Vorschlag.</small>
+      <label class="small"><input type="checkbox" data-sortrule ${learn ? 'checked' : ''}> als Regel merken (künftig automatisch)</label></section>
+    ${groups.slice(0, 30).map(card).join('')}
+    ${groups.length > 30 ? `<p class="muted pad small">+ ${groups.length - 30} weitere Händler – erscheinen, sobald du oben sortierst.</p>` : ''}`,
+  };
+}
+function sortApply(ids, name, cat) {
+  const now = Date.now(), prev = [];
+  for (const id of ids) { const m = Store.state.money.find(x => x.id === id); if (!m) continue; prev.push([m, m.category, m.xfer]); m.category = cat; m.xfer = /^Umbuchung/.test(cat) || undefined; m.u = now; }
+  if (localStorage.getItem('lo_sortrule') !== '0' && name && name !== 'Ohne Namen') upsertRule(name, cat);
+  lastSort = { prev };
+  Store.changed(); S = Store.state; toast(`${prev.length}× → ${cat}`); route();
 }
 function vRules() {
   const rules = [...S.rules].sort((a, b) => a.match.localeCompare(b.match));
@@ -745,9 +800,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, sortieren: vSort, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
 };
-const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer', person: 'home', auto: 'home', ausweise: 'home' };
+const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', sortieren: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer', person: 'home', auto: 'home', ausweise: 'home' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -1043,6 +1098,8 @@ document.addEventListener('submit', async e => {
 
 document.addEventListener('change', async e => {
   const inp = e.target;
+  if (inp.dataset.sortsel !== undefined && inp.value) return sortApply(inp.dataset.ids.split(','), inp.dataset.name, inp.value);
+  if (inp.dataset.sortrule !== undefined) { localStorage.setItem('lo_sortrule', inp.checked ? '1' : '0'); return; }
   if (inp.dataset.upload !== undefined && inp.files?.length) {
     try { await uploadFiles([...inp.files], new URLSearchParams(inp.dataset.upload)); reload(); }
     catch (err) { toast(err.message, true); }
@@ -1285,6 +1342,12 @@ document.addEventListener('click', async e => {
     else if (a === 'delGoal') {
       if (!confirm('Sparziel löschen?')) return;
       Store.save('meta', { id: 'goals', value: metaGet('goals', []).filter(g => g.id !== b.dataset.id) }); S = Store.state; route();
+    }
+    else if (a === 'sortSet') sortApply(b.dataset.ids.split(','), b.dataset.name, b.dataset.v);
+    else if (a === 'sortUndo') {
+      if (!lastSort) return;
+      for (const [m, c, xf] of lastSort.prev) { m.category = c; m.xfer = xf; m.u = Date.now(); }
+      lastSort = null; Store.changed(); S = Store.state; toast('Rückgängig gemacht'); route();
     }
     else if (a === 'mselCat') {
       const ids = [...document.querySelectorAll('[data-msel]:checked')].map(x => x.dataset.msel);
