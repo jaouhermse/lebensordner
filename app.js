@@ -935,6 +935,19 @@ function exportIcs() {
 }
 
 /* ---------- Ereignisse ---------- */
+// Google-Zugang läuft nach 1 Stunde ab. Beim ersten Tippen irgendwo in der App still neu verbinden
+// (Google erlaubt das nur nach einem Tippen) – kein extra Klick auf „Verbinden“ nötig.
+function autoReconnect() {
+  if (!localStorage.getItem('lo_gconsent') || Store.demo) return;
+  const h = e => {
+    if (e.target.closest?.('[data-act="gconnect"],[data-act="gstart"],input,textarea,select')) return;
+    document.removeEventListener('pointerdown', h, true);
+    if (Store.B.connected()) return;
+    Store.connect().then(() => Store.sync()).catch(() => Store.setStatus('auth'));
+  };
+  document.addEventListener('pointerdown', h, true);
+}
+setInterval(() => { if (Store.unlocked && !Store.demo && !Store.B.connected() && Store.status !== 'auth') { Store.setStatus('auth'); autoReconnect(); } }, 60000);
 async function afterConnect() {
   const hasKey = await Store.openDrive();
   if (!hasKey) return showSetup();
@@ -1402,7 +1415,7 @@ Store.onStatus = () => { const el = document.querySelector('header .sync'); if (
     try { fromRedirect = !Store.demo && Store.B.takeRedirectToken(); } catch (err) { toast(err.message, true); }
     if (fromRedirect) { try { return await afterConnect(); } catch (err) { return showConnect(err.message); } }
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-    if (Store.unlocked) { startApp(); if (Store.demo) { await Store.connect(); Store.sync().catch(() => {}); } else Store.setStatus('auth'); }
+    if (Store.unlocked) { startApp(); if (Store.demo) { await Store.connect(); Store.sync().catch(() => {}); } else if (Store.B.connected()) Store.sync().catch(() => {}); else { Store.setStatus('auth'); autoReconnect(); } }
     else showConnect();
   } catch (err) {
     screen(`<p class="warn">${esc(err.message)}</p><button class="btn primary" data-act="reload">Neu laden</button>`);

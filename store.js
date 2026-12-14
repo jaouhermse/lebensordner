@@ -87,6 +87,7 @@ const GoogleDrive = {
         this.token = r.access_token; this.exp = Date.now() + (Number(r.expires_in) - 60) * 1000;
         try { this.calOk = google.accounts.oauth2.hasGrantedAllScopes(r, CAL_SCOPE); } catch { this.calOk = false; }
         localStorage.setItem('lo_gconsent', '1');
+        try { localStorage.setItem('lo_tok', JSON.stringify([this.token, this.exp, this.calOk])); } catch {}
         this._res?.();
       },
       error_callback: e => this._rej?.(new Error(e?.type === 'popup_closed' ? 'Google-Anmeldung abgebrochen' : 'Google-Anmeldung fehlgeschlagen (Popup erlaubt?)')),
@@ -119,9 +120,13 @@ const GoogleDrive = {
     this.token = p.get('access_token'); this.exp = Date.now() + (Number(p.get('expires_in') || 3600) - 60) * 1000;
     this.calOk = (p.get('scope') || '').includes('calendar.app.created');
     localStorage.setItem('lo_gconsent', '1');
+    try { localStorage.setItem('lo_tok', JSON.stringify([this.token, this.exp, this.calOk])); } catch {}
     return true;
   },
-  connected() { return !!this.token && Date.now() < this.exp; },
+  connected() {
+    if (!this.token) { try { const [t, e, c] = JSON.parse(localStorage.getItem('lo_tok') || '[]'); if (t && Date.now() < e) { this.token = t; this.exp = e; this.calOk = c; } } catch {} }
+    return !!this.token && Date.now() < this.exp;
+  },
   // Gmail (nur lesen) – eigener Token, wird nur auf Wunsch angefragt
   gmail: null, gmailExp: 0,
   gmailConnect() {
