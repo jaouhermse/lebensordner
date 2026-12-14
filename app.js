@@ -289,7 +289,9 @@ function vHome() {
   const tax = S.tax.filter(x => x.year === y);
   return {
     title: hour < 11 ? 'Guten Morgen, Jo' : hour < 18 ? 'Hallo Jo' : 'Guten Abend, Jo', actions: `<a class="icon" href="#/einstellungen" aria-label="Einstellungen">⚙️</a>`,
-    body: `<nav class="tiles">
+    body: `<section class="hero"><small>Gewinn ${y} (ohne Umbuchungen)</small><div class="big">${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}</div>
+      <div class="row3"><div><small>Einnahmen</small><b>${eur(yIn)}</b></div><div><small>Ausgaben</small><b>${eur(yOut)}</b></div><div><small>${esc(monthName(ym).split(' ')[0])}</small><b>${inc - out >= 0 ? '+' : ''}${eur(inc - out)}</b></div></div></section>
+    <nav class="tiles">
       ${tile('#/vertraege', '🛡️', 'Verträge', `${S.contracts.length} · ${eur(fix)}/Mon.`)}
       ${tile('#/vertraege', '🚨', 'Schäden', open.length ? `${open.length} offen` : 'keine offenen')}
       ${tile('#/frist-edit/neu', '📅', 'Termin', 'in Kalender')}
