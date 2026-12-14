@@ -316,6 +316,7 @@ function vHome() {
       <a href="#/steuer"><small>Steuer ${y}</small><b>${tax.length} Belege · ${eur(tax.reduce((s, x) => s + x.amountCents, 0))}</b></a>
     </section>
     <div class="row quick">
+      <a class="btn" href="#/gmail-belege?j=${y}">📧 Rechnungen aus Gmail</a>
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Steuerbeleg</a>
       <a class="btn" href="#/geld-edit/neu">➕ Ausgabe</a>
       <a class="btn" href="#/frist-edit/neu">📅 Termin</a>
