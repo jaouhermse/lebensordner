@@ -38,10 +38,10 @@ const typeLabel = c => CONTRACT_TYPES[c.type]?.[0] || CONTRACT_CATS[c.category] 
 const typeOpts = v => `<optgroup label="Versicherungen">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] === 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup><optgroup label="Verträge">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] !== 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup>`;
 const INTERVALS = { monatlich: ['monatlich', 1], vierteljaehrlich: ['vierteljährlich', 3], halbjaehrlich: ['halbjährlich', 6], jaehrlich: ['jährlich', 12] };
 const CLAIM_STATUS = { offen: 'offen', bearbeitung: 'in Bearbeitung', abgelehnt: 'abgelehnt', erledigt: 'erledigt' };
-const MONEY_OUT = ['Wohnen', 'Strom & Gas', 'Lebensmittel', 'Drogerie', 'Restaurant & Lieferdienst', 'Auto & Mobilität', 'Bus & Bahn', 'Versicherungen', 'Kind', 'Kita & Schule', 'Gesundheit', 'Handy & Internet', 'Streaming & Abos', 'Kleidung', 'Online-Shopping', 'Elektronik', 'Haushalt & Möbel', 'Freizeit', 'Tabak & Kiosk', 'Urlaub', 'Geschenke', 'Spenden', 'Bildung', 'Gebühren & Bank', 'Kredit & Raten', 'Steuern', 'Sparen', 'Bargeld', 'Umbuchung', 'Sonstiges'];
+const MONEY_OUT = ['Wohnen', 'Strom & Gas', 'Lebensmittel', 'Drogerie', 'Restaurant & Lieferdienst', 'Auto & Mobilität', 'Bus & Bahn', 'Versicherungen', 'Kind', 'Kita & Schule', 'Gesundheit', 'Handy & Internet', 'Streaming & Abos', 'Kleidung', 'Online-Shopping', 'Arbeitsmaterial', 'Elektronik', 'Haushalt & Möbel', 'Freizeit', 'Tabak & Kiosk', 'Urlaub', 'Geschenke', 'Spenden', 'Bildung', 'Gebühren & Bank', 'Kredit & Raten', 'Steuern', 'Sparen', 'Bargeld', 'Umbuchung', 'Sonstiges'];
 const MONEY_IN = ['Gehalt', 'Kindergeld', 'Elterngeld', 'Erstattung', 'Steuererstattung', 'Zinsen & Dividenden', 'Verkauf', 'Geschenk erhalten', 'Umbuchung (Eingang)', 'Sonstige Einnahme'];
 const TAX_CATS = {
-  wk_arbeitsmittel: ['Arbeitsmittel (Laptop, Fachliteratur …)', 'Anlage N – Werbungskosten'],
+  wk_arbeitsmittel: ['Arbeitsmaterial / Arbeitsmittel (Schreibtisch, Laptop, Fachbuch …)', 'Anlage N – Werbungskosten'],
   wk_fahrt: ['Fahrtkosten / Dienstreisen', 'Anlage N – Werbungskosten'],
   wk_fortbildung: ['Fortbildung', 'Anlage N – Werbungskosten'],
   wk_homeoffice: ['Homeoffice', 'Anlage N – Werbungskosten'],
@@ -562,7 +562,7 @@ function linkTax(pairs) {
 }
 function taxSuggestions(year) {
   return S.money.filter(m => m.amountCents < 0 && (m.date || '').startsWith(String(year)) && !m.taxSkip && !(m.taxId && byId('tax', m.taxId)))
-    .map(m => [m, suggestTax({ name: m.name || m.note || '', purpose: m.purpose || '', text: '', amountCents: m.amountCents }, S.contracts)])
+    .map(m => [m, suggestTax({ name: m.name || m.note || '', purpose: m.purpose || '', text: '', amountCents: m.amountCents, category: m.category }, S.contracts)])
     .filter(([, t]) => t);
 }
 function vImportText() {

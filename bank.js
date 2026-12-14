@@ -316,6 +316,7 @@ const TAX_KEYWORDS = [
 ];
 function suggestTax(r, contracts) {
   if (r.amountCents >= 0) return null;
+  if (r.category === 'Arbeitsmaterial') return 'wk_arbeitsmittel';
   if (/kitafino|^umbuchung/i.test(`${r.name} ${r.category || ''}`)) return null;
   const hay = `${r.name} ${r.purpose} ${r.text || ''}`;
   for (const [key, re] of TAX_KEYWORDS) if (re.test(hay)) return key;
