@@ -534,7 +534,7 @@ function vMoneyEdit(id, q) {
   const t = x.taxId && byId('tax', x.taxId);
   const taxBtn = !x.id || x.amountCents >= 0 ? '' : t ? `<a class="btn" href="#/steuer-edit/${t.id}">🧾 In Steuer ${t.year} ansehen</a>` : `<button class="btn" data-act="moneyToTax" data-id="${x.id}">🧾 Zur Steuer ${(x.date || today()).slice(0, 4)} hinzufügen</button>`;
   const bons = x.id ? S.docs.filter(d => d.moneyId === x.id || (x.taxId && d.taxId === x.taxId && /^Kassenbon/.test(d.title))) : [];
-  const bonCard = x.id ? `<section class="card"><h2>🧾 Belege (${bons.length})</h2>${bons.length ? `<ul class="list">${bons.map(d => docRow(d)).join('')}</ul>` : ''}${uploadButtons(new URLSearchParams({ moneyId: x.id, taxId: x.taxId || '' }).toString())}</section>` : '';
+  const bonCard = x.id ? `<details class="card"><summary>🧾 Belege (${bons.length})</summary>${bons.length ? `<ul class="list">${bons.map(d => docRow(d)).join('')}</ul>` : ''}${uploadButtons(new URLSearchParams({ moneyId: x.id, taxId: x.taxId || '' }).toString())}</details>` : '';
   return { title: x.id ? 'Buchung' : 'Neue Buchung', back, body: info + bonCard + form('money', x, back).replace('<label class="field">', typ + '<label class="field">') + (taxBtn ? `<div class="row pad">${taxBtn}</div>` : '') };
 }
 
@@ -993,7 +993,7 @@ function vTaxEdit(id, q) {
     <label class="btn">📄 Datei / PDF<input class="vh" type="file" accept="image/*,application/pdf" multiple data-preview></label></div><small class="muted" data-preview-out>Noch keine Datei gewählt.</small></div>`;
   return {
     title: t.id ? 'Steuerbeleg' : 'Neuer Steuerbeleg', back,
-    body: taxTxSection(t) + form('tax', t, back, files) + (t.id ? docsSection({ taxId: t.id }, S.docs.filter(d => d.taxId === t.id)) : ''),
+    body: taxTxSection(t) + form('tax', t, back, files) + (t.id ? (t.noCut && !S.docs.some(d => d.taxId === t.id) ? '<p class="muted pad small">✅ Für diesen Eintrag sind keine Belege nötig.</p>' : `<details class="card"><summary>📎 Belege (${S.docs.filter(d => d.taxId === t.id).length}) – antippen zum Anzeigen</summary>${docsSection({ taxId: t.id }, S.docs.filter(d => d.taxId === t.id))}</details>`) : ''),
   };
 }
 // Buchungen hinter einem Steuer-Eintrag: anzeigen, einzeln entfernen, falsche Buchung ganz löschen
