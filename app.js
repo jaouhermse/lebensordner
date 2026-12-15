@@ -693,13 +693,16 @@ async function importTaxFile(name, mime, buf, desc) {
   S = Store.state;
   return { name, note, beleg: true, tax: t.title, cat: p.category, amount: p.amountCents, matched: !!m };
 }
-const GMAIL_Q = 'has:attachment filename:pdf (rechnung OR beitragsrechnung OR invoice OR abrechnung OR bescheinigung OR quittung)';
+const GMAIL_Q = 'has:attachment filename:pdf -in:sent (rechnung OR beitragsrechnung OR invoice OR abrechnung OR bescheinigung OR quittung)';
+// keine Rechnungen: Versandlabels, Händler-Pflichtinfos, Ratenkauf-Verträge, Schriftverkehr
+const GM_JUNK = /agb|pflichtinfo|widerruf|datenschutz|bedingungen|preisliste|information|verkäuferprofil|harmonised|legal guarantee|credit-agreement|paketschein|^DOF-|stellungnahme|email-anhang|adobe scan/i;
+const GM_SKIP_FROM = /\bdhl\b|hermes|temu|klarna|lieferando|mcdonald/i;
 async function gmailMonthly() {
   const y = new Date().getFullYear(), last = metaGet('gmailLast', '') || `${y}-01-01`;
   gmailDraft = { year: y, rows: [], q: `${GMAIL_Q} after:${(last < `${y}-01-01` ? `${y}-01-01` : last).replace(/-/g, '/')}` };
   await gmailSearch(true);
   // automatisch übernehmen: erkannte Rechnungen (keine AGB/Infoblätter); Unklares bleibt zum Selbst-Zuordnen
-  const junk = /agb|pflichtinfo|widerruf|datenschutz|bedingungen|preisliste|information/i;
+  const junk = GM_JUNK;
   gmailDraft.rows.forEach(r => { r.sel = !r.done && r.cat !== 'sonstiges' && !junk.test(r.file); });
   let auto = 0; if (gmailDraft.rows.some(r => r.sel)) { auto = gmailDraft.rows.filter(r => r.sel).length; await gmailImport(true); }
   const n = gmailDraft.rows.filter(r => !r.done && !junk.test(r.file)).length;
@@ -1919,6 +1922,7 @@ async function gmailSearch(quiet) {
       const g = gmGuess(`${from} ${subject} ${p.filename}`);
       const done = S.docs.some(d => d.gmailAtt === m.id + '/' + p.filename);
       if (date < `${new Date().getFullYear()}-01-01`) continue;   // nur ab dem aktuellen Jahr
+      if ((msg.labelIds || []).includes('SENT') || GM_JUNK.test(p.filename) || GM_SKIP_FROM.test(from)) continue;
       rows.push({ id: m.id, att: p.body.attachmentId, file: p.filename, from, subject, date, cat: g.cat, taxId: g.taxId, sel: !done && g.cat !== 'sonstiges', done });
     }
   }
