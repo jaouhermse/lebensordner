@@ -816,7 +816,7 @@ function vTax(_, q) {
     <a class="card linkcard big" href="#/gmail-belege?j=${y}">📧 <b>Rechnungen aus Gmail importieren</b><small class="muted"> – suchen, auswählen, selbst zuordnen ›</small></a>
     ${elsterCard(y)}
     ${taxTipsCard(y)}
-    <div class="row quick"><a class="btn primary" href="#/elster?j=${y}">🧭 ELSTER-Ausfüllhilfe</a><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
+    <div class="row quick"><a class="btn primary" href="#/elster?j=${y}">🧭 ELSTER-Ausfüllhilfe</a><button class="btn" data-act="cutAll" data-year="${y}">✂️ Belege aus Kontoauszügen</button><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
     <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
       ${items.length ? `<button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button>` : ''}</div>
@@ -866,6 +866,84 @@ async function startTaxImport(files, year) {
   taxDraft = { year, rows };
   document.querySelectorAll('.toast').forEach(x => x.remove());
   go('#/steuer-import');
+}
+/* ---------- Belege aus Kontoauszügen ausschneiden ---------- */
+const stmtCache = new Map();
+async function stmtIndex(d) {
+  if (stmtCache.has(d.id)) return stmtCache.get(d.id);
+  const bytes = await Store.docBytes(d);
+  if (!_pdfjs) { _pdfjs = await import(PDFJS + 'pdf.min.mjs'); _pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs'; }
+  const pdf = await _pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false }).promise;
+  const lines = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p), c = await page.getTextContent(), rows = {};
+    for (const it of c.items) { if (!it.str?.trim()) continue; const y = Math.round(it.transform[5] / 2.5); (rows[y] ||= []).push(it); }
+    for (const y of Object.keys(rows).sort((a, b) => b - a)) { const its = rows[y].sort((a, b) => a.transform[4] - b.transform[4]); lines.push({ p, y: its[0].transform[5], h: Math.max(...its.map(i => i.height || 8)), text: its.map(i => i.str).join(' ') }); }
+  }
+  const idx = { pdf, lines };
+  stmtCache.set(d.id, idx); return idx;
+}
+const amtStr = c => (Math.abs(c) / 100).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+async function findInStatements(m) {
+  const amt = amtStr(m.amountCents), [y, mo, da] = m.date.split('-'), dd = `${da}.${mo}.`, dd2 = `${da}.${mo}.${y}`, dd3 = `${da}/${mo}/${y}`;
+  const docs = S.docs.filter(d => d.kind === 'kontoauszug' && /pdf/i.test(d.mime || '') && (!d.year || Number(d.year) === Number(y)));
+  for (const d of docs) {
+    let idx; try { idx = await stmtIndex(d); } catch { continue; }
+    const L = idx.lines;
+    for (let i = 0; i < L.length; i++) {
+      if (!L[i].text.includes(amt)) continue;
+      const near = [L[i - 2], L[i - 1], L[i], L[i + 1]].filter(x => x && x.p === L[i].p).map(x => x.text).join(' ');
+      if (!(near.includes(dd) || near.includes(dd2) || near.includes(dd3))) continue;
+      // Start = Zeile mit Datum (bis 2 Zeilen davor), Ende = bis zur nächsten Buchung (max. 5 Zeilen)
+      let a = i; for (let k = i; k >= Math.max(0, i - 2); k--) if (L[k].p === L[i].p && (L[k].text.includes(dd) || L[k].text.includes(dd2) || L[k].text.includes(dd3))) { a = k; break; }
+      let b = i; for (let k = i + 1; k < Math.min(L.length, i + 6); k++) { if (L[k].p !== L[i].p || /^\s*\d{2}[./]\d{2}[./]/.test(L[k].text) || /\d+,\d{2}/.test(L[k].text)) break; b = k; }
+      return { d, idx, page: L[i].p, top: L[a].y + L[a].h + 3, bottom: L[b].y - 4 };
+    }
+  }
+  return null;
+}
+async function cutReceipt(m) {
+  const hit = await findInStatements(m);
+  const S2 = 2, cv = document.createElement('canvas'), g = cv.getContext('2d');
+  if (hit) {
+    const page = await hit.idx.pdf.getPage(hit.page), vp = page.getViewport({ scale: S2 });
+    const pc = document.createElement('canvas'); pc.width = vp.width; pc.height = vp.height;
+    await page.render({ canvasContext: pc.getContext('2d'), viewport: vp }).promise;
+    const head = Math.round(vp.height * 0.14), y1 = Math.max(0, Math.round(vp.height - hit.top * S2) - 6), y2 = Math.min(vp.height, Math.round(vp.height - hit.bottom * S2) + 6);
+    cv.width = vp.width; cv.height = head + 40 + (y2 - y1) + 50;
+    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+    g.drawImage(pc, 0, 0, vp.width, head, 0, 0, vp.width, head);
+    g.fillStyle = '#888'; g.font = '22px sans-serif'; g.fillText(`… Ausschnitt aus „${hit.d.title}“, Seite ${hit.page} …`, 20, head + 28);
+    g.drawImage(pc, 0, y1, vp.width, y2 - y1, 0, head + 40, vp.width, y2 - y1);
+    g.strokeStyle = '#e11d48'; g.lineWidth = 4; g.strokeRect(6, head + 36, vp.width - 12, y2 - y1 + 8);
+    g.fillStyle = '#555'; g.font = '20px sans-serif'; g.fillText(`Beleg für die Steuererklärung · Buchung vom ${fd(m.date)} · ${eur(m.amountCents)}`, 20, cv.height - 16);
+  } else {
+    // Kein PDF (z. B. CSV-Export): Beleg aus den Buchungsdaten erzeugen
+    cv.width = 1200; cv.height = 420; g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+    g.fillStyle = '#111'; g.font = 'bold 34px sans-serif'; g.fillText(`Kontoumsatz – ${m.acct || 'Konto'}`, 40, 60);
+    g.font = '26px sans-serif'; g.fillStyle = '#333';
+    [['Buchungstag', fd(m.date)], ['Empfänger / Auftraggeber', m.name || ''], ['Verwendungszweck', (m.purpose || '').slice(0, 70)], ['Betrag', eur(m.amountCents)]].forEach(([k, v], i) => { g.fillStyle = '#777'; g.fillText(k, 40, 130 + i * 60); g.fillStyle = '#111'; g.fillText(v, 420, 130 + i * 60); });
+    g.fillStyle = '#888'; g.font = '20px sans-serif'; g.fillText('Aus dem Umsatz-Export (CSV) der Bank – Original-Auszug bei der Bank abrufbar.', 40, 395);
+    g.strokeStyle = '#e11d48'; g.lineWidth = 4; g.strokeRect(20, 90, 1160, 250);
+  }
+  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
+  return { blob, found: !!hit };
+}
+async function cutAllReceipts(y, only) {
+  const items = S.tax.filter(t => t.year === y && (!only || t.id === only));
+  let n = 0, csv = 0, todo = [];
+  for (const t of items) for (const id of t.moneyIds || []) { const m = byId('money', id); if (m && !S.docs.some(d => d.cutFor === id)) todo.push([t, m]); }
+  if (!todo.length) return toast('Alle Belege sind schon ausgeschnitten ✅');
+  for (const [t, m] of todo) {
+    toast(`✂️ ${++n}/${todo.length}: ${m.name || ''} ${eur(m.amountCents)}`);
+    try {
+      const r = await cutReceipt(m);
+      const doc = await Store.addDoc(await r.blob.arrayBuffer(), `Auszug ${m.date} ${(m.name || '').replace(/[^\p{L}\p{N} .-]/gu, '').slice(0, 30)} ${amtStr(m.amountCents)}.jpg`, 'image/jpeg', { taxId: t.id, moneyId: m.id });
+      doc.cutFor = m.id; if (!r.found) csv++;
+    } catch (e) { console.warn(e); }
+  }
+  Store.changed(); S = Store.state;
+  toast(`✂️ ${todo.length} Belege gespeichert${csv ? ` (${csv} aus CSV-Daten, kein PDF vorhanden)` : ''} ✅`); route();
 }
 function vTaxEdit(id, q) {
   const y = Number(q.get('j')) || new Date().getFullYear();
@@ -1445,6 +1523,7 @@ document.addEventListener('click', async e => {
       }
       Store.changed(); S = Store.state; toast(`${n} Buchungen neu einsortiert`); route();
     }
+    else if (a === 'cutAll') { try { await cutAllReceipts(Number(b.dataset.year), b.dataset.only); } catch (err) { toast(err.message, true); } }
     else if (a === 'driveTax') {
       if (Store.demo || !Store.B?.token) { toast('Bitte zuerst oben auf „Verbinden“ tippen', true); return; }
       b.disabled = true; toast('Lege Belege in Google Drive an …');
