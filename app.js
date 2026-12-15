@@ -57,7 +57,7 @@ const TAX_CATS = {
 };
 const TABS = [
   ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'],
-  ['geld', '💶', 'Geld'], ['steuer', '🧾', 'Steuer'],
+  ['geld', '💶', 'Geld'], ['steuer', '🧾', 'Steuer'], ['mehr', '➕', 'Mehr'],
 ];
 
 /* ---------- Hilfen ---------- */
@@ -303,6 +303,26 @@ async function uploadFiles(files, params) {
 }
 
 /* ---------- Ansichten ---------- */
+function vMore() {
+  return { title: 'Mehr', body: `<nav class="tiles">
+    ${tile('#/person/yanis', '👦', 'Yanis', 'Kita, Arzt, Dokumente')}
+    ${tile('#/auto', '🚗', 'Auto', (() => { const n = metaGet('auto', {}).tuev; return n ? 'TÜV ' + fd(n) : 'TÜV, Reifen, Tanken'; })())}
+    ${tile('#/ausweise', '🪪', 'Ausweise', (() => { const l = metaGet('idDocs', []).filter(d => d.until).sort((a, b) => a.until.localeCompare(b.until)); return l.length ? 'nächster: ' + fd(l[0].until) : 'Ablaufdaten'; })())}
+    ${tile('#/fristen', '📅', 'Alle Termine', `${S.deadlines.filter(d => !d.done).length} offen`)}
+    ${tile('#/einstellungen', '⚙️', 'Einstellungen', 'Sync, Backup, Sperre')}
+  </nav>` };
+}
+function monthStats(ym) {
+  const mo = real(S.money.filter(m => (m.date || '').startsWith(ym)));
+  const inc = mo.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), out = mo.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
+  const cats = {}; for (const m of mo) if (m.amountCents < 0) cats[m.category] = (cats[m.category] || 0) - m.amountCents;
+  const top = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const fix = activeContracts().reduce((s, c) => s + monthly(c), 0);
+  return `<section class="card"><div class="split"><h2>📊 ${esc(monthName(ym))}</h2><a class="small muted" href="#/geld?p=m&m=${ym}">Geld ›</a></div>
+    <div class="grid3"><div><small>Einnahmen</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben</small><b class="neg">${eur(out)}</b></div><div><small>Übrig</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${inc - out >= 0 ? '+' : ''}${eur(inc - out)}</b></div></div>
+    ${top.map(([c, v]) => `<a class="bar out" href="#/geld?p=m&m=${ym}&f=aus&k=${encodeURIComponent(c)}"><div class="split"><span>${esc(c)}</span><span>${eur(v)}</span></div><i style="width:${Math.max(2, Math.round(v / top[0][1] * 100))}%"></i></a>`).join('')}
+    <small class="muted">Feste Kosten laut Verträgen: ${eur(fix)} / Monat</small></section>`;
+}
 function vHome() {
   const t = today(), due = [];
   for (const d of S.deadlines) if (!d.done && d.due && d.due <= addDays(t, 30)) due.push([d.due, d.title, `#/frist-edit/${d.id}`, 'deadlines', d.id]);
@@ -318,6 +338,7 @@ function vHome() {
       ${tile('#/vertraege', '🚨', 'Schäden', open.length ? `${open.length} offen` : 'keine offenen')}
       ${tile('#/frist-edit/neu', '📅', 'Termin', 'in Kalender')}
     </nav>
+    ${monthStats(t.slice(0, 7))}
     <section class="card"><div class="split"><h2>Bald fällig</h2><a class="small muted" href="#/fristen">alle Termine ›</a></div>
       ${due.length ? `<ul class="list due">${due.map(([d, txt, h, col, id]) => `<li><button class="check" data-act="dueDone" data-col="${col}" data-id="${id}" data-date="${d}" aria-label="Erledigt" title="Erledigt">☐</button><a href="${h}"><span class="date ${d < t ? 'late' : ''}">${fd(d)}</span><span><b>${esc(txt)}</b><small>${relDay(d)}</small></span></a></li>`).join('')}</ul>` : '<p class="muted">Nichts in den nächsten 30 Tagen. 👍</p>'}
     </section>
@@ -428,16 +449,15 @@ const acctOf = m => m.acct || 'Bargeld';
 const isXfer = m => !!m.xfer || /^Umbuchung/.test(m.category || '');
 const real = rows => rows.filter(x => !isXfer(x));
 const BANKS = ['PSD Bank', 'C24 Smartkonto', 'PayPal', 'Sparkasse', 'Volksbank', 'ING', 'DKB', 'comdirect', 'N26', 'Commerzbank', 'Deutsche Bank', 'Postbank', 'Consorsbank'];
-const geldNav = on => `<div class="chips subnav">${[['geld', '💶 Buchungen'], ['sparen', '🐷 Sparen'], ['schulden', '🤝 Schulden'], ['verkauf', '🏷️ Verkauf']].map(([k, l]) => `<a class="chip ${k === on ? 'on' : ''}" href="#/${k}">${l}</a>`).join('')}</div>`;
+const geldNav = on => `<div class="chips subnav">${[['geld', '💶 Geld'], ['sparen', '🐷 Sparen'], ['schulden', '🤝 Schulden'], ['verkauf', '🏷️ Verkauf']].map(([k, l]) => `<a class="chip ${k === on ? 'on' : ''}" href="#/${k}">${l}</a>`).join('')}</div>`;
 function geldHero() {
   const y = new Date().getFullYear(), ym = today().slice(0, 7);
   const yr = real(S.money.filter(m => (m.date || '').startsWith(String(y)))), mo = real(S.money.filter(m => (m.date || '').startsWith(ym)));
   const yIn = yr.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), yOut = yr.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
   const mN = mo.reduce((s, m) => s + m.amountCents, 0);
-  const ab = findAbos().filter(x => x.active);
   return `<a class="hero" href="#/geld?p=j&m=${y}-01" style="display:block;text-decoration:none"><small>Gewinn ${y} (ohne Umbuchungen)</small><div class="big">${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}</div>
       <div class="row3"><div><small>Einnahmen</small><b>${eur(yIn)}</b></div><div><small>Ausgaben</small><b>${eur(yOut)}</b></div><div><small>${esc(monthName(ym).split(' ')[0])}</small><b>${mN >= 0 ? '+' : ''}${eur(mN)}</b></div></div></a>
-    ${ab.length ? `<a class="card linkcard" href="#/abos">🔁 <b>${ab.length} regelmäßige Zahlungen</b> · ca. ${eur(ab.reduce((s, x) => s + x.monthly * 12, 0))} im Jahr ›</a>` : ''}`;
+`;
 }
 function vMoney(_, q) {
   const per = q.get('p') || 'm';                        // m = Monat, j = Jahr
@@ -487,21 +507,19 @@ function vMoney(_, q) {
     <div class="monthnav"><a class="btn small" href="${link({ m: shift(-1) })}">‹</a><b>${esc(title)}${acc ? ' · ' + esc(acc) : ''}</b><a class="btn small" href="${link({ m: shift(1) })}">›</a></div>
     <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>${per === 'j' ? 'Gewinn ' + y : 'Übrig'}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${inc - out > 0 ? '+' : ''}${eur(inc - out)}</b></div></section>
     ${nX ? `<p class="muted pad small">🔁 ${nX} Umbuchungen zwischen deinen eigenen Konten (z. B. an „Jaouher Mselmi“, Pocket, PayPal ↔ Bank) zählen nicht als Einnahme oder Ausgabe. <a href="${link({ f: 'um', k: '' })}">ansehen</a></p>` : ''}
-    <div class="row quick"><label class="btn primary">📥 Kontoauszug<input class="vh" type="file" accept=".csv,.txt,.pdf,text/csv,text/plain,application/pdf" data-bankimport></label>
-      <label class="btn">🧾 Kassenbon<input class="vh" type="file" accept="image/*" capture="environment" data-receiptin></label><button class="btn" data-act="autoRun">📂 Aus Drive</button><a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
-    <div class="row quick"><a class="btn" href="#/abos">🔁 Abos & feste Kosten</a><a class="btn" href="#/budget">🎯 Budget</a><a class="btn" href="#/geld-edit/neu?acct=Bargeld">💵 Bar</a>${per === 'j' ? `<button class="btn" data-act="yearPdf" data-year="${y}">📄 Jahresbericht</button>` : ''}</div>
+    <div class="row quick"><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a><a class="btn" href="#/budget">🎯 Budget</a>${per === 'j' ? `<button class="btn" data-act="yearPdf" data-year="${y}">📄 Jahresbericht</button>` : ''}</div>
     ${(() => { const n = S.money.filter(isSonst).length; return n ? `<a class="card banner" href="#/sortieren">🏷️ <b>${n} Buchungen</b> in „Sonstiges“ – jetzt schnell sortieren ›</a>` : ''; })()}
     ${accCard}
     ${trend}
     <div class="chips">${chip({ f: 'alle', k: '' }, 'Alle', f === 'alle')}${chip({ f: 'ein', k: '' }, '+ Einnahmen', f === 'ein')}${chip({ f: 'aus', k: '' }, '− Ausgaben', f === 'aus')}${nX ? chip({ f: 'um', k: '' }, '🔁 Umbuchungen', f === 'um') : ''}</div>
     ${f === 'um' ? '' : f !== 'aus' ? breakdown(inAcc.filter(x => x.amountCents > 0), 'Einnahmen nach Kategorie', 'in') : ''}
     ${f !== 'ein' && f !== 'um' ? breakdown(inAcc.filter(x => x.amountCents < 0), 'Ausgaben nach Kategorie', 'out') : ''}
-    <section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2><span>${k ? `<a class="btn small" href="${link({ k: '' })}">alle</a> ` : ''}<a class="btn small" href="${link(sel ? { sel: '' } : { sel: '1' })}">${sel ? 'Fertig' : '🗑️ Auswählen'}</a></span></div>
+    ${!(k || qs || sel) ? `<form data-msearch class="search card"><input name="q" type="search" placeholder="🔍 Buchung suchen (Name, Zweck, Kategorie)"></form>` : `<section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2><span>${k ? `<a class="btn small" href="${link({ k: '' })}">alle</a> ` : ''}<a class="btn small" href="${link(sel ? { sel: '' } : { sel: '1' })}">${sel ? 'Fertig' : '🗑️ Auswählen'}</a></span></div>
       <form data-msearch class="search"><input name="q" type="search" placeholder="Suchen (Name, Zweck, Kategorie)" value="${esc(q.get('q') || '')}"></form>
       ${sel ? `<div class="row"><button class="btn small" data-act="mselAll">Alle angezeigten wählen</button><button class="btn small danger" data-act="mselDel">Ausgewählte löschen</button></div>
       <div class="row"><select data-mselcat><optgroup label="Ausgaben">${MONEY_OUT.map(c => `<option>${esc(c)}</option>`).join('')}</optgroup><optgroup label="Einnahmen">${MONEY_IN.map(c => `<option>${esc(c)}</option>`).join('')}</optgroup></select><button class="btn small primary" data-act="mselCat">Kategorie setzen</button></div>
       <label class="small"><input type="checkbox" data-mselrule checked> als Regel merken (gleiche Namen künftig automatisch)</label>` : ''}
-      ${shown.length ? `<ul class="list">${shown.slice(0, 400).map(rowHtml).join('')}</ul>${shown.length > 400 ? '<p class="muted small">Nur die neuesten 400 angezeigt – Monat oder Kategorie wählen.</p>' : ''}` : '<p class="muted">Keine Buchungen.</p>'}</section>
+      ${shown.length ? `<ul class="list">${shown.slice(0, 400).map(rowHtml).join('')}</ul>${shown.length > 400 ? '<p class="muted small">Nur die neuesten 400 angezeigt – Monat oder Kategorie wählen.</p>' : ''}` : '<p class="muted">Keine Buchungen.</p>'}</section>`}
     ${(() => { const ks = S.docs.filter(d => d.kind === 'kontoauszug' && (!acc || d.acct === acc)); return ks.length ? `<details class="card"><summary>📂 Kontoauszüge${acc ? ' ' + esc(acc) : ''} (${ks.length})</summary><ul class="list">${ks.map(d => docRow(d)).join('')}</ul><p class="muted small">Die Original-Auszüge – kommen mit ins ZIP für ELSTER.</p></details>` : ''; })()}`,
   };
 }
@@ -558,7 +576,7 @@ async function driveFolderImport(quiet) {
       Store.save('meta', { id: 'driveImported', value: { ...done } });
     }
   }
-  Store.save('meta', { id: 'driveLast', value: { date: today(), log, folders: folders.length } }); S = Store.state;
+  Store.save('meta', { id: 'driveLast', value: { date: today(), ts: Date.now(), log, folders: folders.length } }); S = Store.state;
   return log;
 }
 const GMAIL_Q = 'has:attachment filename:pdf (rechnung OR beitragsrechnung OR invoice OR abrechnung OR bescheinigung OR quittung)';
@@ -571,7 +589,7 @@ async function gmailMonthly() {
   Store.save('meta', { id: 'gmailNew', value: { n, date: today(), since: last } }); S = Store.state;
   return n;
 }
-const autoDue = () => metaGet('driveLast', {}).date !== today() || (Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 28 * 864e5;
+const autoDue = (h = 1) => Date.now() - (metaGet('driveLast', {}).ts || 0) > h * 36e5 || (Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 28 * 864e5;
 async function runAuto(quiet) {
   const out = { drive: null, gmail: null };
   try { out.drive = await driveFolderImport(quiet); } catch (e) { out.err = e.message; }
@@ -582,17 +600,28 @@ async function runAuto(quiet) {
   route(); return out;
 }
 // einmal am Tag beim Tippen automatisch prüfen (Google erlaubt den Zugriff nur nach einem Tippen)
+// Läuft von selbst: beim Öffnen der App (Zugang noch gültig → sofort, sonst beim ersten Tippen), höchstens 1× pro Stunde
+let autoBusy = false;
+function autoTick() {
+  if (autoBusy || !Store.unlocked || Store.demo || !localStorage.getItem('lo_xconsent') || localStorage.getItem('lo_auto') === '0' || !autoDue()) return;
+  if (Store.B.xConnected()) { autoBusy = true; runAuto(true).finally(() => { autoBusy = false; }); }
+}
 function autoExtra() {
   if (!localStorage.getItem('lo_xconsent') || localStorage.getItem('lo_auto') === '0' || Store.demo) return;
   const h = e => {
-    if (!Store.unlocked || !autoDue() || !Store.B.connected()) return;
+    if (!Store.unlocked || !autoDue() || !Store.B.connected() || autoBusy) return;
     if (e.target.closest?.('input,textarea,select,[data-act="gconnect"]')) return;
+    if (Store.B.xConnected()) return autoTick();
+    if (Date.now() - (window.__autoTry || 0) < 6 * 36e5) return;   // stilles Neu-Verbinden höchstens alle 6 Std.
+    window.__autoTry = Date.now();
     document.removeEventListener('pointerdown', h, true);
-    const go2 = Store.B.xConnected() ? Promise.resolve() : Store.B.gmailConnect(true);
-    go2.then(() => runAuto(true)).catch(() => {});
+    autoBusy = true;
+    Store.B.gmailConnect(true).then(() => runAuto(true)).catch(() => {}).finally(() => { autoBusy = false; document.addEventListener('pointerdown', h, true); });
   };
   document.addEventListener('pointerdown', h, true);
 }
+setTimeout(autoTick, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(autoTick, 1500); });
 setTimeout(autoExtra, 2500);
 function autoCard() {
   const d = metaGet('driveLast', null), g = metaGet('gmailNew', null);
@@ -881,9 +910,8 @@ function vDocs() {
 function vSettings() {
   const st = { ok: '✅ Mit Google Drive synchronisiert', syncing: '🔄 Synchronisiere …', auth: '⚠️ Nicht verbunden', error: '⚠️ Fehler beim Synchronisieren', offline: '⚠️ Nicht verbunden' }[Store.status];
   return {
-    title: 'Einstellungen', back: '#/home',
-    body: `<section class="card"><h2>Weitere Bereiche</h2><nav class="tiles">${tile('#/person/yanis', '👦', 'Yanis', 'Kita, Arzt')}${tile('#/auto', '🚗', 'Auto', 'TÜV, Reifen')}${tile('#/ausweise', '🪪', 'Ausweise', 'Ablaufdaten')}</nav></section>
-    <a class="card linkcard" href="#/dokumente">📁 Alle Dokumente ansehen ›</a>
+    title: 'Einstellungen', back: '#/mehr',
+    body: `<a class="card linkcard" href="#/dokumente">📁 Alle Dokumente ansehen ›</a>
     <section class="card"><h2>Speicher</h2>
       ${Store.demo ? '<p class="warn">Demo-Modus: Daten liegen nur in diesem Browser. Für Google Drive die Client-ID in config.js eintragen (siehe Anleitung).</p>' : `<p>${st}</p><p class="muted small">Deine Daten liegen in Google Drive im Ordner „Mein Leben“ – verschlüsselt. Google kann sie nicht lesen. Tägliche Sicherungen: Unterordner „Sicherungen“ (30 Tage).</p>`}
       <div class="row"><button class="btn" data-act="gconnect">🔄 Jetzt synchronisieren</button></div></section>
@@ -918,9 +946,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, sortieren: vSort, bon: vReceipt, elster: vElster, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, mehr: vMore, sortieren: vSort, bon: vReceipt, elster: vElster, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
 };
-const TAB_OF = { sparen: 'geld', schulden: 'geld', verkauf: 'geld', vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', sortieren: 'geld', bon: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'geld', 'gmail-belege': 'steuer', person: 'home', auto: 'home', ausweise: 'home' };
+const TAB_OF = { sparen: 'geld', schulden: 'geld', verkauf: 'geld', vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer',  abos: 'geld', sortieren: 'geld', bon: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'geld', 'gmail-belege': 'steuer', person: 'mehr', auto: 'mehr', ausweise: 'mehr', einstellungen: 'mehr' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
