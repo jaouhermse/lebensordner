@@ -1247,6 +1247,7 @@ document.addEventListener('submit', async e => {
     if (col === 'contracts') item.category = CONTRACT_TYPES[item.type]?.[1] || 'sonstiges';
     const old = id ? byId(col, id) : null;
     const saved = Store.save(col, id ? { ...old, ...item, id } : item);
+    if (col === 'sales' && saved.status === 'verkauft' && !saved.soldCents && saved.priceCents) { saved.soldCents = saved.priceCents; saved.soldDate ||= today(); Store.save('sales', saved); }
     if (col === 'sales') { saleDebtSync(saved); if (saved.debtId) localStorage.setItem('lo_saledebt', saved.debtId); }
     if (col === 'sales' && saved.status === 'verkauft' && saved.cash && saved.soldCents && !saved.moneyId) {
       const m = Store.save('money', { date: saved.soldDate || today(), amountCents: saved.soldCents, category: 'Verkauf', note: saved.title.slice(0, 80), name: saved.buyer || 'Barverkauf', purpose: saved.title, acct: 'Bargeld', src: 'bar' });
@@ -1633,7 +1634,6 @@ function vSparen(_, q) {
   return {
     title: 'Sparen',
     body: `${geldNav('sparen')}<section class="card"><div class="split"><span>Gespart gesamt</span><b class="pos">${eur(total)}</b></div></section>
-    <p class="muted pad small">Sparquote = was von deinen Einnahmen ${y} übrig bleibt (ohne Umbuchungen). Im Schnitt ${eur(Math.round((inc - out) / months))} pro Monat.${pocket.length ? ` C24-Pockets ${y}: ${pocketNet >= 0 ? '+' : ''}${eur(pocketNet)} netto in ${pocket.length} Umbuchungen.` : ''}</p>
     ${(() => { const ks = [...new Set(goals.map(g => g.konto || 'Ohne Konto'))]; return ks.length > 1 || (ks[0] && ks[0] !== 'Ohne Konto') ? `<section class="card"><h2>Konten</h2><ul class="list">${ks.map(k => { const gs = goals.filter(g => (g.konto || 'Ohne Konto') === k); const s = gs.reduce((a, g) => a + (g.saved || 0), 0), t = gs.reduce((a, g) => a + (g.target || 0), 0); return `<li><span class="grow"><b>🏦 ${esc(k)}</b><small>${gs.length} Ziel${gs.length > 1 ? 'e' : ''}: ${esc(gs.map(g => g.name).join(', '))}</small><span class="prog"><i style="width:${t ? Math.min(100, Math.round(s / t * 100)) : 0}%"></i></span></span><span class="amt pos">${eur(s)}<small class="inl"> / ${eur(t)}</small></span></li>`; }).join('')}</ul></section>` : ''; })()}
     ${goals.map(goalCard).join('')}
     ${formHtml}
@@ -1699,10 +1699,10 @@ function vSales(_, q) {
   const plats = x => [x.pVinted && 'Vinted', x.pEbay && 'eBay', x.pKa && 'Kleinanzeigen'].filter(Boolean).join(' · ');
   return {
     title: 'Verkaufen', fab: '#/verkauf-edit/neu',
-    body: `${geldNav('verkauf')}<section class="card grid3"><div><small>Im Verkauf</small><b>${online.length}</b></div><div><small>Wert (Angebot)</small><b>${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))}</b></div><div><small>Verkauft</small><b class="pos">${eur(sold.reduce((s, x) => s + (x.soldCents || 0), 0))}</b></div></section>
+    body: `${geldNav('verkauf')}
     <div class="row quick"><label class="btn primary">📸 Screenshot einer Anzeige lesen<input class="vh" type="file" accept="image/*" multiple data-saleshot></label></div>
-    <div class="chips">${[['aktiv', `Im Verkauf (${online.length})`], ['verkauft', `Verkauft (${sold.length})`]].map(([k, l]) => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${l}</a>`).join('')}</div>
-    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.debtId ? ` · ${x.debtPct ?? 40} % → ${esc(metaGet('debts', []).find(d => d.id === x.debtId)?.person || 'Schuld')}${saleDebtCents(x) ? ' (' + eur(saleDebtCents(x)) + ')' : ''}` : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
+    <div class="chips">${[['aktiv', `Im Verkauf (${online.length} · ${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))})`], ['verkauft', `Verkauft (${sold.length} · ${eur(sold.reduce((s, x) => s + (x.soldCents || x.priceCents || 0), 0))})`]].map(([k, l]) => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${l}</a>`).join('')}</div>
+    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.debtId ? ` · ${x.debtPct ?? 40} % → ${esc(metaGet('debts', []).find(d => d.id === x.debtId)?.person || 'Schuld')}${saleDebtCents(x) ? ' (' + eur(saleDebtCents(x)) + ')' : ''}` : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || x.priceCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
     <p class="muted pad small">Tipp: Bei „Preis prüfen“ siehst du, wofür gleiche Geräte bei eBay wirklich verkauft wurden. Einnahmen aus gelegentlichen privaten Verkäufen sind in der Regel steuerfrei (Ausnahmen z. B. bei Verkauf innerhalb eines Jahres nach Kauf über der Freigrenze) – im Zweifel prüfen.</p>`,
     after: hydrateThumbs,
   };
