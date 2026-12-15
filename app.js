@@ -306,6 +306,7 @@ function vMore() {
     ${tile('#/person/yanis', '👦', 'Yanis', 'Kita, Arzt, Dokumente')}
     ${tile('#/auto', '🚗', 'Auto', (() => { const n = metaGet('auto', {}).tuev; return n ? 'TÜV ' + fd(n) : 'TÜV, Reifen, Tanken'; })())}
     ${tile('#/ausweise', '🪪', 'Ausweise', (() => { const l = metaGet('idDocs', []).filter(d => d.until).sort((a, b) => a.until.localeCompare(b.until)); return l.length ? 'nächster: ' + fd(l[0].until) : 'Ablaufdaten'; })())}
+    ${tile('#/mailordner', '📁', 'E-Mail-Ordner', `${metaGet('mailFolders', []).length} Ordner in Drive`)}
     ${tile('#/fristen', '📅', 'Alle Termine', `${S.deadlines.filter(d => !d.done).length} offen`)}
     ${tile('#/einstellungen', '⚙️', 'Einstellungen', 'Sync, Backup, Sperre')}
   </nav>` };
@@ -407,13 +408,81 @@ function vContractEdit(id, q) {
   if (!c) return notFound();
   return { title: c.id ? 'Vertrag bearbeiten' : 'Neuer Vertrag', back: c.id ? `#/vertrag/${c.id}` : '#/vertraege', body: form('contracts', c, c.id ? `#/vertrag/${c.id}` : '#/vertraege') };
 }
+/* ---------- E-Mail-Ordner: E-Mails (mit Anhängen) automatisch in Drive-Ordner ablegen ---------- */
+const driveLink = id => `https://drive.google.com/drive/folders/${id}`;
+async function ensurePath(parts) { let p = Store.ids.root; for (const n of parts) p = await Store.B.folder(n, p); return p; }
+const b64u = d => Uint8Array.from(atob(d.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const safeFile = s => (s || '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+async function mailFoldersSync(quiet) {
+  const rules = metaGet('mailFolders', []); if (!rules.length || !Store.B.connected()) return 0;
+  const saved = { ...metaGet('mailSaved', {}) }; let n = 0;
+  for (const r of rules) {
+    r.folderId = await ensurePath(r.path);
+    let token = '', ids = [];
+    do { const res = await Store.B.gm(`messages?maxResults=100&q=${encodeURIComponent(r.q)}${token ? '&pageToken=' + token : ''}`); ids.push(...(res.messages || []).map(m => m.id)); token = res.nextPageToken; } while (token && ids.length < 1000);
+    for (const id of ids.reverse()) {
+      const key = r.id + ':' + id; if (saved[key]) continue;
+      const msg = await Store.B.gm(`messages/${id}?format=full`);
+      const h = k => (msg.payload.headers.find(x => x.name.toLowerCase() === k) || {}).value || '';
+      const date = new Date(Number(msg.internalDate)), ds = date.toISOString().slice(0, 10);
+      const walk = p => [p, ...(p.parts || []).flatMap(walk)], parts = walk(msg.payload);
+      const dec = d => new TextDecoder().decode(b64u(d));
+      const html = parts.find(p => p.mimeType === 'text/html' && p.body?.data), txt = parts.find(p => p.mimeType === 'text/plain' && p.body?.data);
+      const atts = parts.filter(p => p.filename && p.body?.attachmentId);
+      const body = html ? dec(html.body.data) : `<pre style="white-space:pre-wrap;font-family:inherit">${esc(txt ? dec(txt.body.data) : msg.snippet || '')}</pre>`;
+      const doc = `<!doctype html><meta charset="utf-8"><title>${esc(h('subject'))}</title><div style="font-family:sans-serif;font-size:14px;border-bottom:1px solid #ccc;padding:8px 0;margin-bottom:12px"><b>Von:</b> ${esc(h('from'))}<br><b>An:</b> ${esc(h('to'))}${h('cc') ? '<br><b>Cc:</b> ' + esc(h('cc')) : ''}<br><b>Datum:</b> ${esc(date.toLocaleString('de-DE'))}<br><b>Betreff:</b> ${esc(h('subject'))}${atts.length ? '<br><b>Anhänge:</b> ' + atts.map(a => esc(a.filename)).join(', ') : ''}</div>${body}`;
+      if (!quiet) toast(`📧 ${r.name}: ${ds} ${h('subject').slice(0, 40)}`);
+      await Store.B.create(`${ds} ${safeFile(h('subject')) || 'E-Mail'}.html`, r.folderId, new TextEncoder().encode(doc), 'text/html');
+      for (const a of atts) {
+        if ((a.body.size || 0) > 20e6) continue;   // sehr große Anhänge (Videos) bleiben in Gmail
+        const ad = await Store.B.gm(`messages/${id}/attachments/${a.body.attachmentId}`);
+        await Store.B.create(`${ds} ${safeFile(a.filename)}`, r.folderId, b64u(ad.data), a.mimeType || 'application/octet-stream');
+      }
+      saved[key] = 1; n++;
+      if (n % 10 === 0) Store.save('meta', { id: 'mailSaved', value: { ...saved } });
+    }
+  }
+  Store.save('meta', { id: 'mailSaved', value: saved }); Store.save('meta', { id: 'mailFolders', value: rules }); S = Store.state;
+  return n;
+}
+// Videos aus Google Drive als Verknüpfung in den Schaden-Ordner legen
+async function claimVideosSync(c) {
+  if (!c.videoFolder || !Store.B.xConnected()) return 0;
+  const fid = await ensurePath(c.videoFolder), done = { ...metaGet('videosLinked', {}) };
+  const q = `mimeType contains 'video/' and trashed=false and not '${fid}' in parents`;
+  const vids = (await Store.B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,createdTime)&pageSize=200')).files || [];
+  let n = 0;
+  for (const v of vids) {
+    if (done[v.id]) continue;
+    try { await Store.B.req(`${Store.B.API}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: v.name, mimeType: 'application/vnd.google-apps.shortcut', shortcutDetails: { targetId: v.id }, parents: [fid] }) }); done[v.id] = 1; n++; } catch { /* nicht erlaubt */ }
+  }
+  Store.save('meta', { id: 'videosLinked', value: done }); S = Store.state;
+  return { n, total: vids.length, vids };
+}
+function claimDriveCard(c) {
+  const rules = metaGet('mailFolders', []).filter(r => r.claimId === c.id);
+  return `<section class="card"><h2>📁 Google Drive</h2>
+    ${c.folderId ? `<a class="btn small" target="_blank" rel="noopener" href="${driveLink(c.folderId)}">📂 Schaden-Ordner öffnen</a>` : ''}
+    <ul class="list">${rules.map(r => `<li><span class="grow"><b>${esc(r.name)}</b><small>${Object.keys(metaGet('mailSaved', {})).filter(k => k.startsWith(r.id + ':')).length} E-Mails gespeichert</small></span>${r.folderId ? `<a class="btn small" target="_blank" rel="noopener" href="${driveLink(r.folderId)}">öffnen</a>` : ''}</li>`).join('')}
+    ${c.videoFolderId ? `<li><span class="grow"><b>🎬 Videos</b><small>${Object.keys(metaGet('videosLinked', {})).length} verknüpft</small></span><a class="btn small" target="_blank" rel="noopener" href="${driveLink(c.videoFolderId)}">öffnen</a></li>` : ''}</ul>
+    <form class="row" data-mailrule="${c.id}"><input name="who" placeholder="E-Mails sammeln von (Name oder E-Mail)" style="flex:1"><button class="btn small primary">＋</button></form>
+    <div class="row"><button class="btn small" data-act="mailSync">🔄 Jetzt abgleichen</button></div>
+    <p class="muted small">Neue E-Mails kommen automatisch dazu (beim Öffnen der App).</p></section>`;
+}
+function vMailFolders() {
+  const rules = metaGet('mailFolders', []), saved = Object.keys(metaGet('mailSaved', {}));
+  return { title: 'E-Mail-Ordner', back: '#/mehr', body: `<p class="muted pad small">E-Mails (mit Anhängen) werden automatisch als Datei in deinen Google-Drive-Ordner „Mein Leben“ gelegt – auch neue, sobald sie ankommen.</p>
+    <section class="card"><ul class="list">${rules.map(r => `<li><span class="grow"><b>${esc(r.name)}</b><small>Mein Leben/${esc(r.path.join('/'))} · ${saved.filter(k => k.startsWith(r.id + ':')).length} gespeichert</small></span>${r.folderId ? `<a class="btn small" target="_blank" rel="noopener" href="${driveLink(r.folderId)}">öffnen</a>` : ''}<button class="icon" data-act="mailRuleDel" data-id="${r.id}">🗑️</button></li>`).join('') || '<li class="muted">Noch keine.</li>'}</ul></section>
+    <form class="card form" data-mailrule2><label class="field"><span>Name (z. B. N-ERGIE Strom)</span><input name="name" required></label><label class="field"><span>Suche in Gmail (Absender, E-Mail oder Wort)</span><input name="q" required placeholder="z. B. n-ergie"></label><button class="btn primary">＋ Ordner anlegen</button></form>
+    <div class="row pad"><button class="btn" data-act="mailSync">🔄 Jetzt abgleichen</button></div>` };
+}
 function vClaimEdit(id, q) {
   const c = id === 'neu' ? { status: 'offen', date: today(), contractId: q.get('vertrag') || '' } : byId('claims', id);
   if (!c) return notFound();
   const back = c.contractId ? `#/vertrag/${c.contractId}` : '#/vertraege';
   return {
     title: c.id ? 'Schaden' : 'Neuer Schaden', back,
-    body: form('claims', c, back) + (c.id ? docsSection({ claimId: c.id }, S.docs.filter(d => d.claimId === c.id)) : '<p class="muted pad">Fotos und Schreiben kannst du nach dem Speichern hinzufügen.</p>'),
+    body: (c.id ? claimDriveCard(c) : '') + form('claims', c, back) + (c.id ? docsSection({ claimId: c.id }, S.docs.filter(d => d.claimId === c.id)) : '<p class="muted pad">Fotos und Schreiben kannst du nach dem Speichern hinzufügen.</p>'),
   };
 }
 
@@ -631,8 +700,9 @@ async function runAuto(quiet) {
   try { out.drive = await driveFolderImport(quiet); } catch (e) { out.err = e.message; }
   try { if (metaGet('gmailLast', '') !== today() || !quiet) out.gmail = await gmailMonthly(); } catch (e) { out.err = e.message; }
   try { await cutAllReceipts(new Date().getFullYear(), null, true); } catch { /* später */ }
+  try { out.mails = await mailFoldersSync(true); for (const c of S.claims.filter(c => c.videoFolder)) await claimVideosSync(c); } catch (e) { out.err = e.message; }
   const n = (out.drive || []).reduce((s, x) => s + (x.n || 0), 0), nb = (out.drive || []).filter(x => x.beleg).length;
-  const msg = [n && `📥 ${n} neue Buchungen`, nb && `🧾 ${nb} Steuerbelege`, out.gmail && `📧 ${out.gmail} neue Rechnungen`].filter(Boolean).join(' · ');
+  const msg = [n && `📥 ${n} neue Buchungen`, nb && `🧾 ${nb} Steuerbelege`, out.gmail && `📧 ${out.gmail} neue Rechnungen`, out.mails && `📁 ${out.mails} E-Mails abgelegt`].filter(Boolean).join(' · ');
   if (msg) toast(msg + ' aus Drive');
   else if (!quiet) toast(out.err ? out.err : 'Nichts Neues ✅', !!out.err);
   route(); return out;
@@ -972,9 +1042,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, regeln: vRules, dokumente: vDocs, einstellungen: vSettings, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, mehr: vMore, sortieren: vSort, elster: vElster, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
+  steuer: vTax, 'steuer-edit': vTaxEdit, regeln: vRules, dokumente: vDocs, einstellungen: vSettings, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, mehr: vMore, mailordner: vMailFolders, sortieren: vSort, elster: vElster, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
 };
-const TAB_OF = { sparen: 'geld', schulden: 'geld', verkauf: 'geld', vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', regeln: 'geld', 'steuer-edit': 'steuer', sortieren: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'geld', 'gmail-belege': 'steuer', person: 'mehr', auto: 'mehr', ausweise: 'mehr', einstellungen: 'mehr' };
+const TAB_OF = { sparen: 'geld', schulden: 'geld', verkauf: 'geld', vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', regeln: 'geld', 'steuer-edit': 'steuer', sortieren: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'geld', 'gmail-belege': 'steuer', person: 'mehr', mailordner: 'mehr', auto: 'mehr', ausweise: 'mehr', einstellungen: 'mehr' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -1156,6 +1226,21 @@ document.addEventListener('submit', async e => {
     const x = { id: f.dataset.iddoc || rid(), type: d.type, person: d.person, until: d.until, note: d.note || '' };
     const i = l.findIndex(y => y.id === x.id); if (i >= 0) l[i] = x; else l.push(x);
     Store.save('meta', { id: 'idDocs', value: l }); S = Store.state; toast('Gespeichert – Erinnerung 3 Monate vorher im Kalender'); go('#/ausweise'); return;
+  }
+  if (f.dataset.mailrule2 !== undefined) {
+    e.preventDefault();
+    const d = new FormData(f), name = String(d.get('name') || '').trim(), q0 = String(d.get('q') || '').trim(); if (!name || !q0) return;
+    const list = [...metaGet('mailFolders', []), { id: rid(), name, q: q0.includes('@') ? `from:${q0} OR to:${q0}` : q0, path: ['Rechnungen & E-Mails', name] }];
+    Store.save('meta', { id: 'mailFolders', value: list }); S = Store.state; route(); return;
+  }
+  if (f.dataset.mailrule !== undefined) {
+    e.preventDefault();
+    const who = String(new FormData(f).get('who') || '').trim(); if (!who) return;
+    const c = byId('claims', f.dataset.mailrule), list = [...metaGet('mailFolders', [])];
+    list.push({ id: rid(), name: `E-Mails ${who}`, q: who.includes('@') ? `from:${who} OR to:${who}` : `"${who}"`, path: ['Schäden', c.title.slice(0, 60), `E-Mails ${who}`], claimId: c.id });
+    Store.save('meta', { id: 'mailFolders', value: list }); S = Store.state; toast('Ordner angelegt – E-Mails werden gesammelt …');
+    try { await mailFoldersSync(false); toast('Fertig ✅'); } catch (err) { toast(err.message, true); }
+    route(); return;
   }
   if (f.dataset.debt !== undefined) {
     e.preventDefault();
@@ -1440,6 +1525,10 @@ document.addEventListener('click', async e => {
     }
     else if (a === 'copyVal') { try { await navigator.clipboard.writeText(b.dataset.v); toast('Kopiert: ' + b.dataset.v); } catch { prompt('Kopieren:', b.dataset.v); } }
     else if (a === 'salePriceUse') { const x = byId('sales', b.dataset.id), h = salePriceHint(x); Store.save('sales', { ...x, priceCents: h.offer, minCents: h.min }); S = Store.state; toast(`Preis ${eur(h.offer)}, VB ab ${eur(h.min)}`); route(); }
+    else if (a === 'mailRuleDel') { if (!confirm('Regel löschen? (Die Dateien in Drive bleiben.)')) return; Store.save('meta', { id: 'mailFolders', value: metaGet('mailFolders', []).filter(r => r.id !== b.dataset.id) }); S = Store.state; route(); }
+    else if (a === 'mailSync') {
+      try { if (!Store.B.xConnected()) await Store.B.gmailConnect(true); toast('Sammle E-Mails …'); const n = await mailFoldersSync(false); let v = { n: 0 }; for (const c of S.claims.filter(c => c.videoFolder)) v = await claimVideosSync(c); toast(`${n} neue E-Mails${v.n ? `, ${v.n} Videos` : ''} abgelegt ✅`); route(); } catch (err) { toast(err.message, true); }
+    }
     else if (a === 'appUpdate') appUpdate(b.classList.contains('updbar'));
     else if (a === 'sortSet') sortApply(b.dataset.ids.split(','), b.dataset.name, b.dataset.v);
     else if (a === 'sortUndo') {
