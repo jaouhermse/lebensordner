@@ -895,8 +895,10 @@ async function findInStatements(m) {
       const near = [L[i - 2], L[i - 1], L[i], L[i + 1]].filter(x => x && x.p === L[i].p).map(x => x.text).join(' ');
       if (!(near.includes(dd) || near.includes(dd2) || near.includes(dd3))) continue;
       // Start = Zeile mit Datum (bis 2 Zeilen davor), Ende = bis zur nächsten Buchung (max. 5 Zeilen)
-      let a = i; for (let k = i; k >= Math.max(0, i - 2); k--) if (L[k].p === L[i].p && (L[k].text.includes(dd) || L[k].text.includes(dd2) || L[k].text.includes(dd3))) { a = k; break; }
-      let b = i; for (let k = i + 1; k < Math.min(L.length, i + 6); k++) { if (L[k].p !== L[i].p || /^\s*\d{2}[./]\d{2}[./]/.test(L[k].text) || /\d+,\d{2}/.test(L[k].text)) break; b = k; }
+      const hasDate = x => x.text.includes(dd) || x.text.includes(dd2) || x.text.includes(dd3);
+      const isAmt = x => /[+-]\s?\d{1,3}(\.\d{3})*,\d{2}\s?(EUR|€)?/.test(x.text);
+      let a = i; if (!hasDate(L[i]) && L[i - 1] && L[i - 1].p === L[i].p && hasDate(L[i - 1]) && !isAmt(L[i - 1])) a = i - 1;
+      let b = i; for (let k = i + 1; k < Math.min(L.length, i + 7); k++) { if (L[k].p !== L[i].p || isAmt(L[k]) || (/^\s*\d{2}[./]\d{2}[./]/.test(L[k].text) && !hasDate(L[k]))) break; b = k; }
       return { d, idx, page: L[i].p, top: L[a].y + L[a].h + 3, bottom: L[b].y - 4 };
     }
   }
@@ -909,13 +911,12 @@ async function cutReceipt(m) {
     const page = await hit.idx.pdf.getPage(hit.page), vp = page.getViewport({ scale: S2 });
     const pc = document.createElement('canvas'); pc.width = vp.width; pc.height = vp.height;
     await page.render({ canvasContext: pc.getContext('2d'), viewport: vp }).promise;
-    const head = Math.round(vp.height * 0.14), y1 = Math.max(0, Math.round(vp.height - hit.top * S2) - 6), y2 = Math.min(vp.height, Math.round(vp.height - hit.bottom * S2) + 6);
-    cv.width = vp.width; cv.height = head + 40 + (y2 - y1) + 50;
+    const y1 = Math.max(0, Math.round(vp.height - hit.top * S2) - 8), y2 = Math.min(vp.height, Math.round(vp.height - hit.bottom * S2) + 8), top = 56;
+    cv.width = vp.width; cv.height = top + (y2 - y1) + 50;
     g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
-    g.drawImage(pc, 0, 0, vp.width, head, 0, 0, vp.width, head);
-    g.fillStyle = '#888'; g.font = '22px sans-serif'; g.fillText(`… Ausschnitt aus „${hit.d.title}“, Seite ${hit.page} …`, 20, head + 28);
-    g.drawImage(pc, 0, y1, vp.width, y2 - y1, 0, head + 40, vp.width, y2 - y1);
-    g.strokeStyle = '#e11d48'; g.lineWidth = 4; g.strokeRect(6, head + 36, vp.width - 12, y2 - y1 + 8);
+    g.fillStyle = '#333'; g.font = 'bold 22px sans-serif'; g.fillText(`Kontoauszug ${m.acct || ''} – „${hit.d.title}“, Seite ${hit.page}`, 20, 34);
+    g.drawImage(pc, 0, y1, vp.width, y2 - y1, 0, top, vp.width, y2 - y1);
+    g.strokeStyle = '#e11d48'; g.lineWidth = 4; g.strokeRect(6, top - 4, vp.width - 12, y2 - y1 + 8);
     g.fillStyle = '#555'; g.font = '20px sans-serif'; g.fillText(`Beleg für die Steuererklärung · Buchung vom ${fd(m.date)} · ${eur(m.amountCents)}`, 20, cv.height - 16);
   } else {
     // Kein PDF (z. B. CSV-Export): Beleg aus den Buchungsdaten erzeugen
