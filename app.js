@@ -576,8 +576,40 @@ async function driveFolderImport(quiet) {
       Store.save('meta', { id: 'driveImported', value: { ...done } });
     }
   }
-  Store.save('meta', { id: 'driveLast', value: { date: today(), ts: Date.now(), log, folders: folders.length } }); S = Store.state;
+  // Ordner „Steuerbelege“: Rechnungen/Quittungen (PDF oder Foto) → automatisch in Steuer
+  const bq = "name='Steuerbelege' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+  let bfolders = (await B.ro('files?q=' + encodeURIComponent(bq) + '&fields=files(id,name)&pageSize=10')).files || [];
+  if (!bfolders.length && B.connected()) { await B.folder('Steuerbelege'); bfolders = (await B.ro('files?q=' + encodeURIComponent(bq) + '&fields=files(id,name)')).files || []; }
+  for (const f of bfolders) {
+    const q = `'${f.id}' in parents and trashed=false`;
+    const files = ((await B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,mimeType)&orderBy=name&pageSize=200')).files || []).filter(x => /\.(pdf|jpe?g|png|heic|webp)$/i.test(x.name) && !done[x.id]);
+    for (const x of files) {
+      if (!quiet) toast(`Lese Beleg ${x.name} …`);
+      try { log.push(await importTaxFile(x.name, x.mimeType, (await B.ro(`files/${x.id}?alt=media`, true)).buffer)); }
+      catch (err) { log.push({ name: x.name, err: err.message }); }
+      done[x.id] = today();
+      Store.save('meta', { id: 'driveImported', value: { ...done } });
+    }
+  }
+  Store.save('meta', { id: 'driveLast', value: { date: today(), ts: Date.now(), log, folders: folders.length + bfolders.length } }); S = Store.state;
   return log;
+}
+// Ein Steuerbeleg: lesen, passende Buchung/Steuer-Eintrag finden, speichern
+async function importTaxFile(name, mime, buf) {
+  let blob = new Blob([buf], { type: mime || (/\.pdf$/i.test(name) ? 'application/pdf' : 'image/jpeg') });
+  const fileLike = { name, type: blob.type, arrayBuffer: async () => buf.slice(0) };
+  if (blob.type.startsWith('image/')) { try { blob = await shrink(new File([blob], name, { type: blob.type })); } catch { /* Original nehmen */ } }
+  const text = await readReceiptText(fileLike, blob);
+  const p = parseReceipt(text, name, S.contracts);
+  const year = p.date ? Number(p.date.slice(0, 4)) : new Date().getFullYear();
+  // Buchung mit gleichem Betrag ±10 Tage → deren Steuer-Eintrag nehmen bzw. anlegen
+  const m = p.amountCents ? S.money.filter(x => x.amountCents === -Math.abs(p.amountCents) && (!p.date || Math.abs(new Date(x.date) - new Date(p.date)) <= 10 * 864e5)).sort((a, b) => (b.taxId ? 1 : 0) - (a.taxId ? 1 : 0))[0] : null;
+  let t = m?.taxId ? byId('tax', m.taxId) : null;
+  if (!t && m) [t] = linkTax([[m, p.category || 'sonstiges']]);
+  if (!t) t = Store.save('tax', { year, category: p.category || 'sonstiges', title: p.title || name.replace(/\.[^.]+$/, ''), amountCents: Math.abs(p.amountCents || 0), date: p.date || '', notes: 'Aus Drive-Ordner „Steuerbelege“' });
+  await Store.addDoc(await blob.arrayBuffer(), name, blob.type || 'application/octet-stream', { taxId: t.id, moneyId: m?.id || '' });
+  S = Store.state;
+  return { name, beleg: true, tax: t.title, cat: p.category, amount: p.amountCents, matched: !!m };
 }
 const GMAIL_Q = 'has:attachment filename:pdf (rechnung OR beitragsrechnung OR invoice OR abrechnung OR bescheinigung OR quittung)';
 async function gmailMonthly() {
@@ -594,8 +626,9 @@ async function runAuto(quiet) {
   const out = { drive: null, gmail: null };
   try { out.drive = await driveFolderImport(quiet); } catch (e) { out.err = e.message; }
   try { if ((Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 28 * 864e5 || !quiet) out.gmail = await gmailMonthly(); } catch (e) { out.err = e.message; }
-  const n = (out.drive || []).reduce((s, x) => s + (x.n || 0), 0);
-  if (n || out.gmail) toast(`${n ? `📥 ${n} neue Buchungen aus Drive` : ''}${n && out.gmail ? ' · ' : ''}${out.gmail ? `📧 ${out.gmail} neue Rechnungen` : ''}`);
+  const n = (out.drive || []).reduce((s, x) => s + (x.n || 0), 0), nb = (out.drive || []).filter(x => x.beleg).length;
+  const msg = [n && `📥 ${n} neue Buchungen`, nb && `🧾 ${nb} Steuerbelege`, out.gmail && `📧 ${out.gmail} neue Rechnungen`].filter(Boolean).join(' · ');
+  if (msg) toast(msg + ' aus Drive');
   else if (!quiet) toast(out.err ? out.err : 'Nichts Neues ✅', !!out.err);
   route(); return out;
 }
@@ -627,7 +660,7 @@ function autoCard() {
   const d = metaGet('driveLast', null), g = metaGet('gmailNew', null);
   const n = d && d.date >= addDays(today(), -3) ? (d.log || []).reduce((s, x) => s + (x.n || 0), 0) : 0;
   const errs = d && d.date >= addDays(today(), -3) ? (d.log || []).filter(x => x.err || x.bad) : [];
-  if (!localStorage.getItem('lo_xconsent')) return `<section class="card"><h2>⚡ Automatik einrichten</h2><p class="small">Leg Kontoauszüge (PDF/CSV) einfach in den Google-Drive-Ordner <b>„Kontoauszüge“</b> – die App liest neue Dateien selbst ein. Dazu jeden Monat neue Rechnungen aus Gmail.</p><button class="btn primary" data-act="autoSetup">⚡ Einmal verbinden</button></section>`;
+  if (!localStorage.getItem('lo_xconsent')) return `<section class="card"><h2>⚡ Automatik einrichten</h2><p class="small">Leg Kontoauszüge (PDF/CSV) in den Google-Drive-Ordner <b>„Kontoauszüge“</b> und Rechnungen/Quittungen in <b>„Steuerbelege“</b> – die App liest neue Dateien selbst ein. Dazu jeden Monat neue Rechnungen aus Gmail.</p><button class="btn primary" data-act="autoSetup">⚡ Einmal verbinden</button></section>`;
   if (!n && !(g && g.n) && !errs.length) return '';
   return `<section class="card"><h2>⚡ Automatisch</h2>${n ? `<p class="small">📥 <b>${n} neue Buchungen</b> aus dem Drive-Ordner „Kontoauszüge“ (${fd(d.date)}) – <a href="#/sortieren">sortieren</a></p>` : ''}
     ${errs.map(x => `<p class="small warn">⚠️ ${esc(x.name)}: ${esc(x.err || 'Summe passt nicht zum Saldo – bitte prüfen')}</p>`).join('')}
@@ -1002,7 +1035,7 @@ function vSettings() {
       <p class="muted">Termine, Fristen, Kündigungsfristen und Schaden-Nachfragen stehen automatisch im Kalender <b>„Mein Leben“</b> in deinem Google Kalender – mit Erinnerung. Auf dem iPhone: Einstellungen → Kalender → Accounts → Google hinzufügen, dann erscheint er auch dort.</p>
       <p class="small">${Store.demo ? 'Im Demo-Modus nicht verfügbar.' : Store.calStatus === 'ok' ? '✅ Kalender ist abgeglichen' : Store.calStatus ? '⚠️ ' + esc(Store.calStatus) : 'Wird beim nächsten Abgleich eingerichtet.'}</p>
       <div class="row"><button class="btn primary" data-act="calSync">📅 Jetzt abgleichen</button><button class="btn small" data-act="exportIcs">Kalenderdatei (.ics)</button></div></section>
-    <section class="card"><h2>⚡ Automatik</h2><p class="small">Einmal am Tag beim ersten Tippen: neue Kontoauszüge aus dem Drive-Ordner <b>„Kontoauszüge“</b> einlesen, alle 4 Wochen neue Rechnungen in Gmail suchen.</p>
+    <section class="card"><h2>⚡ Automatik</h2><p class="small">Läuft von selbst beim Öffnen: neue Kontoauszüge aus dem Drive-Ordner <b>„Kontoauszüge“</b> und Rechnungen/Fotos aus <b>„Steuerbelege“</b> einlesen, alle 4 Wochen neue Rechnungen in Gmail suchen.</p>
       <p class="muted small">${metaGet('driveLast', null) ? `Zuletzt: ${fd(metaGet('driveLast', {}).date)} · ${Object.keys(metaGet('driveImported', {})).length} Dateien eingelesen` : 'Noch nie gelaufen.'}</p>
       <label class="small"><input type="checkbox" data-autotoggle ${localStorage.getItem('lo_auto') !== '0' ? 'checked' : ''}> automatisch prüfen</label>
       <div class="row"><button class="btn primary" data-act="autoRun">⚡ Jetzt prüfen</button></div></section>
@@ -2095,7 +2128,7 @@ function parseListing(text) {
 }
 /* ---------- Kassenbon fotografieren ---------- */
 let receiptDraft = null;
-function parseReceipt(text) {
+function parseKassenbon(text) {
   const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean);
   const amt = l => [...l.matchAll(/(-?\d{1,4}(?:[.\s]\d{3})*[,.]\d{2})(?!\d)/g)].map(m => Math.round(parseFloat(m[1].replace(/[.\s](?=\d{3})/g, '').replace(',', '.')) * 100));
   let total = 0;
@@ -2123,7 +2156,7 @@ async function receiptFromPhoto(file) {
   toast('Lese Kassenbon … (beim ersten Mal ca. 20 s)');
   const blob = await shrink(file);
   const text = await ocrText(blob);
-  receiptDraft = { blob, ...parseReceipt(text), text: text.slice(0, 2000) };
+  receiptDraft = { blob, ...parseKassenbon(text), text: text.slice(0, 2000) };
   go('#/bon');
 }
 function vReceipt() {
