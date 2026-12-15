@@ -899,6 +899,10 @@ async function findInStatements(m) {
       const isAmt = x => /[+-]\s?\d{1,3}(\.\d{3})*,\d{2}\s?(EUR|€)?/.test(x.text);
       let a = i; if (!hasDate(L[i]) && L[i - 1] && L[i - 1].p === L[i].p && hasDate(L[i - 1]) && !isAmt(L[i - 1])) a = i - 1;
       let b = i; for (let k = i + 1; k < Math.min(L.length, i + 7); k++) { if (L[k].p !== L[i].p || isAmt(L[k]) || (/^\s*\d{2}[./]\d{2}[./]/.test(L[k].text) && !hasDate(L[k]))) break; b = k; }
+      // Name muss im Ausschnitt vorkommen (sonst falsche Buchung mit gleichem Betrag)
+      const band = nk(L.slice(Math.max(0, a - 1), b + 1).filter(x => x.p === L[i].p).map(x => x.text).join(' '));
+      const words = (m.name || '').replace(/\(paypal\)/i, '').split(/[^\p{L}\p{N}]+/u).map(w => nk(w)).filter(w => w.length >= 4);
+      if (words.length && !words.some(w => band.includes(w))) continue;
       return { d, idx, page: L[i].p, top: L[a].y + L[a].h + 3, bottom: L[b].y - 4 };
     }
   }
