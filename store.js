@@ -129,15 +129,29 @@ const GoogleDrive = {
   },
   // Gmail (nur lesen) – eigener Token, wird nur auf Wunsch angefragt
   gmail: null, gmailExp: 0,
-  gmailConnect() {
+  gmailConnect(silent) {
     return new Promise((res, rej) => {
-      const c = google.accounts.oauth2.initTokenClient({ client_id: window.LO_CONFIG.googleClientId, scope: 'https://www.googleapis.com/auth/gmail.readonly',
-        callback: r => { if (r.error) return rej(new Error('Google: ' + r.error)); this.gmail = r.access_token; this.gmailExp = Date.now() + (Number(r.expires_in) - 60) * 1000; res(); },
-        error_callback: e => rej(new Error(e?.type === 'popup_closed' ? 'Abgebrochen' : 'Gmail-Anmeldung fehlgeschlagen (Popup erlaubt?)')) });
-      c.requestAccessToken({ prompt: '' });
+      const c = google.accounts.oauth2.initTokenClient({ client_id: window.LO_CONFIG.googleClientId, scope: 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly',
+        callback: r => { if (r.error) return rej(new Error('Google: ' + r.error)); this.gmail = r.access_token; this.gmailExp = Date.now() + (Number(r.expires_in) - 60) * 1000;
+          localStorage.setItem('lo_xconsent', '1'); try { localStorage.setItem('lo_xtok', JSON.stringify([this.gmail, this.gmailExp])); } catch {} res(); },
+        error_callback: e => rej(new Error(e?.type === 'popup_closed' ? 'Abgebrochen' : 'Google-Anmeldung fehlgeschlagen (Popup erlaubt?)')) });
+      c.requestAccessToken({ prompt: silent && localStorage.getItem('lo_xconsent') ? '' : 'consent' });
     });
   },
+  xConnected() {
+    if (!this.gmail || Date.now() >= this.gmailExp) { try { const [t, e] = JSON.parse(localStorage.getItem('lo_xtok') || '[]'); if (t && Date.now() < e) { this.gmail = t; this.gmailExp = e; } } catch {} }
+    return !!this.gmail && Date.now() < this.gmailExp;
+  },
+  // Google Drive nur lesen (für den Ordner „Kontoauszüge“, in den du selbst Dateien legst)
+  async ro(path, raw) {
+    if (!this.xConnected()) throw new Error('Bitte zuerst „Automatik verbinden“ tippen');
+    const r = await fetch('https://www.googleapis.com/drive/v3/' + path, { headers: { Authorization: 'Bearer ' + this.gmail } });
+    if (r.status === 401) { this.gmail = null; localStorage.removeItem('lo_xtok'); throw new Error('Google: bitte neu verbinden'); }
+    if (!r.ok) throw new Error('Drive-Fehler ' + r.status + (r.status === 403 ? ' – ist die Google-Drive-API erlaubt?' : ''));
+    return raw ? new Uint8Array(await r.arrayBuffer()) : r.json();
+  },
   async gm(path) {
+    this.xConnected();
     const r = await fetch('https://www.googleapis.com/gmail/v1/users/me/' + path, { headers: { Authorization: 'Bearer ' + this.gmail } });
     if (r.status === 401) { this.gmail = null; throw new Error('Gmail: bitte neu verbinden'); }
     if (!r.ok) throw new Error('Gmail-Fehler ' + r.status + (r.status === 403 ? ' – ist die Gmail-API im Google-Cloud-Projekt eingeschaltet?' : ''));
@@ -386,7 +400,7 @@ const Store = {
     const encBytes = await aesEncrypt(this.dek, new Uint8Array(bytes));
     this.pending.set(id, encBytes);
     await idb.set('f:' + id, encBytes);
-    const doc = { id, title: name, mime, size: bytes.byteLength, added: todayStr(), contractId: link.contractId || '', claimId: link.claimId || '', taxId: link.taxId || '', kind: link.kind || '', saleId: link.saleId || '', personId: link.personId || '', year: link.year ? Number(link.year) : '', driveId: '', u: Date.now() };
+    const doc = { id, title: name, mime, size: bytes.byteLength, added: todayStr(), contractId: link.contractId || '', claimId: link.claimId || '', taxId: link.taxId || '', kind: link.kind || '', saleId: link.saleId || '', personId: link.personId || '', moneyId: link.moneyId || '', year: link.year ? Number(link.year) : '', driveId: '', u: Date.now() };
     this.state.docs.push(doc);
     this.changed();
     return doc;

@@ -336,6 +336,7 @@ function vHome() {
       ${tile('#/auto', '🚗', 'Auto', (() => { const n = metaGet('auto', {}).tuev; return n ? 'TÜV ' + fd(n) : 'TÜV, Reifen, Tanken'; })())}
       ${tile('#/ausweise', '🪪', 'Ausweise', (() => { const l = metaGet('idDocs', []).filter(d => d.until).sort((a, b) => a.until.localeCompare(b.until)); return l.length ? 'nächster: ' + fd(l[0].until) : 'Ablaufdaten'; })())}
     </nav>
+    ${autoCard()}
     ${weekCard()}
     ${budgetCard(ym, month)}
     ${(() => { const ab = findAbos().filter(x => x.active); if (!ab.length) return ''; const y = ab.reduce((s, x) => s + x.monthly * 12, 0); return `<a class="card linkcard" href="#/abos">🔁 <b>${ab.length} regelmäßige Zahlungen</b> · ca. ${eur(y)} im Jahr ›</a>`; })()}
@@ -510,7 +511,7 @@ function vMoney(_, q) {
     <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>${per === 'j' ? 'Gewinn ' + y : 'Übrig'}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${inc - out > 0 ? '+' : ''}${eur(inc - out)}</b></div></section>
     ${nX ? `<p class="muted pad small">🔁 ${nX} Umbuchungen zwischen deinen eigenen Konten (z. B. an „Jaouher Mselmi“, Pocket, PayPal ↔ Bank) zählen nicht als Einnahme oder Ausgabe. <a href="${link({ f: 'um', k: '' })}">ansehen</a></p>` : ''}
     <div class="row quick"><label class="btn primary">📥 Kontoauszug<input class="vh" type="file" accept=".csv,.txt,.pdf,text/csv,text/plain,application/pdf" data-bankimport></label>
-      <a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
+      <label class="btn">🧾 Kassenbon<input class="vh" type="file" accept="image/*" capture="environment" data-receiptin></label><button class="btn" data-act="autoRun">📂 Aus Drive</button><a class="btn" href="#/import-text">📋 Screenshot</a><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a></div>
     <div class="row quick"><a class="btn" href="#/abos">🔁 Abos & feste Kosten</a><a class="btn" href="#/budget">🎯 Budget</a><a class="btn" href="#/geld-edit/neu?acct=Bargeld">💵 Bar</a>${per === 'j' ? `<button class="btn" data-act="yearPdf" data-year="${y}">📄 Jahresbericht</button>` : ''}</div>
     ${(() => { const n = S.money.filter(isSonst).length; return n ? `<a class="card banner" href="#/sortieren">🏷️ <b>${n} Buchungen</b> in „Sonstiges“ – jetzt schnell sortieren ›</a>` : ''; })()}
     ${accCard}
@@ -537,7 +538,9 @@ function vMoneyEdit(id, q) {
   const info = x.name || x.purpose ? `<div class="card info">${x.name ? `<div class="split"><span class="muted">Name</span><span>${esc(x.name)}</span></div>` : ''}${x.purpose ? `<p class="notes">${esc(x.purpose)}</p>` : ''}<p class="muted small">Aus Kontoauszug importiert. Änderst du die Kategorie, merkt sich die App das für „${esc(x.name || '')}“.</p></div>` : '';
   const t = x.taxId && byId('tax', x.taxId);
   const taxBtn = !x.id || x.amountCents >= 0 ? '' : t ? `<a class="btn" href="#/steuer-edit/${t.id}">🧾 In Steuer ${t.year} ansehen</a>` : `<button class="btn" data-act="moneyToTax" data-id="${x.id}">🧾 Zur Steuer ${(x.date || today()).slice(0, 4)} hinzufügen</button>`;
-  return { title: x.id ? 'Buchung' : 'Neue Buchung', back, body: info + form('money', x, back).replace('<label class="field">', typ + '<label class="field">') + (taxBtn ? `<div class="row pad">${taxBtn}</div>` : '') };
+  const bons = x.id ? S.docs.filter(d => d.moneyId === x.id || (x.taxId && d.taxId === x.taxId && /^Kassenbon/.test(d.title))) : [];
+  const bonCard = x.id ? `<section class="card"><h2>🧾 Belege (${bons.length})</h2>${bons.length ? `<ul class="list">${bons.map(d => docRow(d)).join('')}</ul>` : ''}${uploadButtons(new URLSearchParams({ moneyId: x.id, taxId: x.taxId || '' }).toString())}</section>` : '';
+  return { title: x.id ? 'Buchung' : 'Neue Buchung', back, body: info + bonCard + form('money', x, back).replace('<label class="field">', typ + '<label class="field">') + (taxBtn ? `<div class="row pad">${taxBtn}</div>` : '') };
 }
 
 /* ---------- Kontoauszug-Import ---------- */
@@ -555,6 +558,106 @@ function buildDraft(st, fileName, parsed, acct = '') {
     return { ...r, category: s.category, why: s.why, include: !skip, changed: false, tax: tax || 'sonstiges', taxOn: !!tax && !skip };
   });
   importDraft = { st, fileName, rows, account: acct };
+}
+/* ---------- Automatik: Kontoauszüge aus Drive-Ordner + Gmail-Rechnungen ---------- */
+async function driveFolderImport(quiet) {
+  const B = Store.B;
+  const fq = "name='Kontoauszüge' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+  let folders = (await B.ro('files?q=' + encodeURIComponent(fq) + '&fields=files(id,name)&pageSize=10')).files || [];
+  if (!folders.length && B.connected()) { await B.folder('Kontoauszüge'); folders = (await B.ro('files?q=' + encodeURIComponent(fq) + '&fields=files(id,name)')).files || []; }
+  const done = metaGet('driveImported', {}), log = [];
+  for (const f of folders) {
+    const q = `'${f.id}' in parents and trashed=false`;
+    const files = ((await B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,mimeType,modifiedTime)&orderBy=name&pageSize=200')).files || []).filter(x => /\.(pdf|csv|txt)$/i.test(x.name) && !done[x.id]);
+    for (const x of files) {
+      if (!quiet) toast(`Lese ${x.name} …`);
+      try {
+        const buf = (await B.ro(`files/${x.id}?alt=media`, true)).buffer;
+        await draftFromFile(x.name, buf, x.mimeType);
+        const r = await commitImportDraft();
+        log.push({ name: x.name, n: r.n, dups: r.dups, acct: r.acct, bad: r.bad });
+      } catch (err) { importDraft = null; log.push({ name: x.name, err: err.message }); }
+      done[x.id] = today();
+      Store.save('meta', { id: 'driveImported', value: { ...done } });
+    }
+  }
+  Store.save('meta', { id: 'driveLast', value: { date: today(), log, folders: folders.length } }); S = Store.state;
+  return log;
+}
+const GMAIL_Q = 'has:attachment filename:pdf (rechnung OR beitragsrechnung OR invoice OR abrechnung OR bescheinigung OR quittung)';
+async function gmailMonthly() {
+  const y = new Date().getFullYear(), last = metaGet('gmailLast', '') || `${y}-01-01`;
+  gmailDraft = { year: y, rows: [], q: `${GMAIL_Q} after:${(last < `${y}-01-01` ? `${y}-01-01` : last).replace(/-/g, '/')}` };
+  await gmailSearch(true);
+  const n = gmailDraft.rows.filter(r => !r.done).length;
+  Store.save('meta', { id: 'gmailLast', value: today() });
+  Store.save('meta', { id: 'gmailNew', value: { n, date: today(), since: last } }); S = Store.state;
+  return n;
+}
+const autoDue = () => metaGet('driveLast', {}).date !== today() || (Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 28 * 864e5;
+async function runAuto(quiet) {
+  const out = { drive: null, gmail: null };
+  try { out.drive = await driveFolderImport(quiet); } catch (e) { out.err = e.message; }
+  try { if ((Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 28 * 864e5 || !quiet) out.gmail = await gmailMonthly(); } catch (e) { out.err = e.message; }
+  const n = (out.drive || []).reduce((s, x) => s + (x.n || 0), 0);
+  if (n || out.gmail) toast(`${n ? `📥 ${n} neue Buchungen aus Drive` : ''}${n && out.gmail ? ' · ' : ''}${out.gmail ? `📧 ${out.gmail} neue Rechnungen` : ''}`);
+  else if (!quiet) toast(out.err ? out.err : 'Nichts Neues ✅', !!out.err);
+  route(); return out;
+}
+// einmal am Tag beim Tippen automatisch prüfen (Google erlaubt den Zugriff nur nach einem Tippen)
+function autoExtra() {
+  if (!localStorage.getItem('lo_xconsent') || localStorage.getItem('lo_auto') === '0' || Store.demo) return;
+  const h = e => {
+    if (!Store.unlocked || !autoDue() || !Store.B.connected()) return;
+    if (e.target.closest?.('input,textarea,select,[data-act="gconnect"]')) return;
+    document.removeEventListener('pointerdown', h, true);
+    const go2 = Store.B.xConnected() ? Promise.resolve() : Store.B.gmailConnect(true);
+    go2.then(() => runAuto(true)).catch(() => {});
+  };
+  document.addEventListener('pointerdown', h, true);
+}
+setTimeout(autoExtra, 2500);
+function autoCard() {
+  const d = metaGet('driveLast', null), g = metaGet('gmailNew', null);
+  const n = d && d.date >= addDays(today(), -3) ? (d.log || []).reduce((s, x) => s + (x.n || 0), 0) : 0;
+  const errs = d && d.date >= addDays(today(), -3) ? (d.log || []).filter(x => x.err || x.bad) : [];
+  if (!localStorage.getItem('lo_xconsent')) return `<section class="card"><h2>⚡ Automatik einrichten</h2><p class="small">Leg Kontoauszüge (PDF/CSV) einfach in den Google-Drive-Ordner <b>„Kontoauszüge“</b> – die App liest neue Dateien selbst ein. Dazu jeden Monat neue Rechnungen aus Gmail.</p><button class="btn primary" data-act="autoSetup">⚡ Einmal verbinden</button></section>`;
+  if (!n && !(g && g.n) && !errs.length) return '';
+  return `<section class="card"><h2>⚡ Automatisch</h2>${n ? `<p class="small">📥 <b>${n} neue Buchungen</b> aus dem Drive-Ordner „Kontoauszüge“ (${fd(d.date)}) – <a href="#/sortieren">sortieren</a></p>` : ''}
+    ${errs.map(x => `<p class="small warn">⚠️ ${esc(x.name)}: ${esc(x.err || 'Summe passt nicht zum Saldo – bitte prüfen')}</p>`).join('')}
+    ${g && g.n ? `<p class="small">📧 <b>${g.n} neue Rechnungen</b> in Gmail seit ${fd(g.since)} – <a href="#/gmail-belege">ansehen & zuordnen</a></p>` : ''}</section>`;
+}
+async function draftFromFile(name, buf, type, file) {
+  importDraft = null;
+  if (/\.pdf$/i.test(name) || type === 'application/pdf') {
+    const text = await pdfText(buf.slice(0), 400);
+    const res = parseStatementPdfText(text);
+    if (!res.rows.length) throw new Error(`${name}: keine Buchungen erkannt (eingescanntes Bild? Dann CSV-Export nutzen).`);
+    const acct = detectPdfAccount(text, res.format, name).replace(/ …\w+$/, '');
+    buildDraft(null, name, res.rows, acct);
+    importDraft.account = acct; importDraft.format = res.format; importDraft.pdf = true;
+    if (res.start != null && res.end != null) importDraft.check = { expect: res.end - res.start, got: res.rows.reduce((s, r) => s + r.amountCents, 0) };
+  } else {
+    const st = readStatement(decodeBankFile(buf));
+    buildDraft(st, name, null, detectAccount(st, name).replace(/ …\w+$/, ''));
+    if (!importDraft.rows.length) throw new Error(`${name}: keine Buchungen gefunden.`);
+  }
+  importDraft.file = file || { name, arrayBuffer: async () => buf };
+  return importDraft;
+}
+async function commitImportDraft() {
+  const rows = importDraft.rows.filter(r => r.include);
+  const saved = Store.saveMany('money', rows.map(r => ({ date: r.date, amountCents: r.amountCents, category: r.category, note: (r.name || r.purpose || '').slice(0, 80), name: r.name, purpose: r.purpose, imp: r.imp, src: r.src || 'bank', acct: importDraft.account || (r.src === 'paypal' ? 'PayPal' : 'Girokonto'), ...(r.xfer ? { xfer: true } : {}) })));
+  for (const r of rows) if (r.changed && r.name) upsertRule(r.name, r.category);
+  const taxRows = rows.map((r, i) => [r, saved[i]]).filter(([r]) => r.taxOn && r.amountCents < 0);
+  if (taxRows.length) linkTax(taxRows.map(([r, m]) => [m, r.tax]));
+  const last = rows.map(r => r.date).sort().pop() || today();
+  if (importDraft.file) {
+    try { await Store.addDoc(await importDraft.file.arrayBuffer(), importDraft.file.name, importDraft.pdf ? 'application/pdf' : 'text/csv', { kind: 'kontoauszug', year: last.slice(0, 4), acct: importDraft.account }); } catch { /* nicht kritisch */ }
+  }
+  const out = { n: rows.length, nTax: taxRows.length, last, acct: importDraft.account, dups: importDraft.rows.length - rows.length, bad: importDraft.check && importDraft.check.expect !== importDraft.check.got };
+  importDraft = null; S = Store.state;
+  return out;
 }
 function catOptions(sel, isIn) {
   return (isIn ? MONEY_IN : MONEY_OUT).map(c => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
@@ -707,7 +810,7 @@ function vTax(_, q) {
     <a class="card linkcard big" href="#/gmail-belege?j=${y}">📧 <b>Rechnungen aus Gmail importieren</b><small class="muted"> – suchen, auswählen, selbst zuordnen ›</small></a>
     ${elsterCard(y)}
     ${taxTipsCard(y)}
-    <div class="row quick"><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
+    <div class="row quick"><a class="btn primary" href="#/elster?j=${y}">🧭 ELSTER-Ausfüllhilfe</a><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
     <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
       <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
       ${items.length ? `<button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button>` : ''}</div>
@@ -810,6 +913,10 @@ function vSettings() {
       <p class="muted">Termine, Fristen, Kündigungsfristen und Schaden-Nachfragen stehen automatisch im Kalender <b>„Mein Leben“</b> in deinem Google Kalender – mit Erinnerung. Auf dem iPhone: Einstellungen → Kalender → Accounts → Google hinzufügen, dann erscheint er auch dort.</p>
       <p class="small">${Store.demo ? 'Im Demo-Modus nicht verfügbar.' : Store.calStatus === 'ok' ? '✅ Kalender ist abgeglichen' : Store.calStatus ? '⚠️ ' + esc(Store.calStatus) : 'Wird beim nächsten Abgleich eingerichtet.'}</p>
       <div class="row"><button class="btn primary" data-act="calSync">📅 Jetzt abgleichen</button><button class="btn small" data-act="exportIcs">Kalenderdatei (.ics)</button></div></section>
+    <section class="card"><h2>⚡ Automatik</h2><p class="small">Einmal am Tag beim ersten Tippen: neue Kontoauszüge aus dem Drive-Ordner <b>„Kontoauszüge“</b> einlesen, alle 4 Wochen neue Rechnungen in Gmail suchen.</p>
+      <p class="muted small">${metaGet('driveLast', null) ? `Zuletzt: ${fd(metaGet('driveLast', {}).date)} · ${Object.keys(metaGet('driveImported', {})).length} Dateien eingelesen` : 'Noch nie gelaufen.'}</p>
+      <label class="small"><input type="checkbox" data-autotoggle ${localStorage.getItem('lo_auto') !== '0' ? 'checked' : ''}> automatisch prüfen</label>
+      <div class="row"><button class="btn primary" data-act="autoRun">⚡ Jetzt prüfen</button></div></section>
     <section class="card"><h2>🔄 App-Version</h2><p class="small">Installiert: <b>v${APP_VER}</b>${window.__newVer > APP_VER ? ` · <b class="pos">neu: v${window.__newVer}</b>` : ''}</p>
       <div class="row"><button class="btn primary" data-act="appUpdate">🔄 Neue Version laden</button></div><p class="muted small">Gilt für die Android-App (APK), iPhone und Browser. Deine Daten bleiben erhalten.</p></section>
     <section class="card"><h2>💾 Backup</h2><p class="muted small">Alle Daten (Verträge, Geld, Steuer, Sparen, Schulden, Verkauf …) als verschlüsselte Datei – z. B. auf USB-Stick oder NAS. Öffnen nur mit deinem Passwort. Dateien/Fotos sind nicht enthalten (die liegen verschlüsselt in Google Drive).</p>
@@ -833,9 +940,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, sortieren: vSort, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
+  steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, sortieren: vSort, bon: vReceipt, elster: vElster, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
 };
-const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', sortieren: 'geld', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer', person: 'home', auto: 'home', ausweise: 'home' };
+const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', sortieren: 'geld', bon: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer', person: 'home', auto: 'home', ausweise: 'home' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -1016,10 +1123,20 @@ document.addEventListener('submit', async e => {
     const i = l.findIndex(y => y.id === x.id); if (i >= 0) l[i] = x; else l.push(x);
     Store.save('meta', { id: 'idDocs', value: l }); S = Store.state; toast('Gespeichert – Erinnerung 3 Monate vorher im Kalender'); go('#/ausweise'); return;
   }
+  if (f.dataset.receipt !== undefined && receiptDraft) {
+    e.preventDefault();
+    const d = new FormData(f), r = receiptDraft, total = Math.abs(parseEuro(String(d.get('total') || '0'))), date = String(d.get('date') || today()), shop = String(d.get('shop') || '').trim();
+    let m = d.get('mid') && d.get('mid') !== 'neu' ? byId('money', d.get('mid')) : null;
+    if (!m) { if (!total) return toast('Bitte Betrag eingeben', true); const sg = suggestCategory({ name: shop, purpose: '', amountCents: -total }, S.rules, S.contracts); m = Store.save('money', { date, amountCents: -total, category: sg.category, name: shop || 'Barzahlung', note: shop, purpose: 'Kassenbon', acct: 'Bargeld', src: 'bar' }); }
+    let taxId = m.taxId || '';
+    if (!taxId && d.get('tax')) { const [t] = linkTax([[m, suggestTax({ name: m.name || '', purpose: m.purpose || '', text: '', amountCents: m.amountCents }, S.contracts) || 'sonstiges']]); taxId = t.id; }
+    await Store.addDoc(await r.blob.arrayBuffer(), `Kassenbon ${date} ${shop}`.replace(/[^\p{L}\p{N} .-]/gu, '').trim() + '.jpg', r.blob.type || 'image/jpeg', { moneyId: m.id, taxId });
+    receiptDraft = null; S = Store.state; toast('🧾 Beleg gespeichert' + (taxId ? ' – auch bei Steuer' : '')); go('#/geld-edit/' + m.id); return;
+  }
   if (f.dataset.debt !== undefined) {
     e.preventDefault();
     const d = new FormData(f), list = [...metaGet('debts', [])];
-    const x = { id: f.dataset.debt || rid(), person: String(d.get('person') || '').trim(), dir: d.get('dir') === 'mir' ? 'mir' : 'ich', amount: Math.abs(parseEuro(String(d.get('amount') || '0'))) || 0, date: String(d.get('date') || today()), due: String(d.get('due') || ''), note: String(d.get('note') || '') };
+    const x = { id: f.dataset.debt || rid(), person: String(d.get('person') || '').trim(), dir: d.get('dir') === 'mir' ? 'mir' : 'ich', amount: Math.abs(parseEuro(String(d.get('amount') || '0'))) || 0, date: String(d.get('date') || today()), due: String(d.get('due') || ''), note: String(d.get('note') || ''), rate: Math.abs(parseEuro(String(d.get('rate') || '0'))) || 0, rateStart: String(d.get('rateStart') || '') };
     if (!x.person || !x.amount) return toast('Person und Betrag eingeben', true);
     const i = list.findIndex(y => y.id === x.id); if (i >= 0) list[i] = { ...list[i], ...x }; else list.push({ ...x, pays: [] });
     Store.save('meta', { id: 'debts', value: list }); S = Store.state; toast('Gespeichert'); go('#/schulden'); return;
@@ -1146,6 +1263,19 @@ document.addEventListener('submit', async e => {
 document.addEventListener('change', async e => {
   const inp = e.target;
   if (inp.dataset.sortsel !== undefined && inp.value) return sortApply(inp.dataset.ids.split(','), inp.dataset.name, inp.value);
+  if (inp.dataset.marketshot !== undefined && inp.files?.length) {
+    const files = [...inp.files], id = inp.dataset.marketshot; inp.value = '';
+    try {
+      let all = [];
+      for (const [i, f] of files.entries()) { toast(`Lese Screenshot ${i + 1}/${files.length} …`); all = all.concat(parseSoldPrices(await ocrText(await shrink(f)))); }
+      if (all.length < 2) throw new Error('Keine Preise erkannt – bitte Screenshot der eBay-Liste „Verkaufte Artikel“ nehmen.');
+      const x = byId('sales', id); Store.save('sales', { ...x, market: { n: all.length, med: median(all), min: Math.min(...all), max: Math.max(...all), date: today() } });
+      S = Store.state; toast(`${all.length} verkaufte Preise erkannt, Mitte ${eur(median(all))}`); route();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (inp.dataset.receiptin !== undefined && inp.files?.length) { const f = inp.files[0]; inp.value = ''; try { await receiptFromPhoto(f); } catch (err) { toast(err.message, true); } return; }
+  if (inp.dataset.autotoggle !== undefined) { localStorage.setItem('lo_auto', inp.checked ? '1' : '0'); return; }
   if (inp.dataset.sortrule !== undefined) { localStorage.setItem('lo_sortrule', inp.checked ? '1' : '0'); return; }
   if (inp.dataset.upload !== undefined && inp.files?.length) {
     try { await uploadFiles([...inp.files], new URLSearchParams(inp.dataset.upload)); reload(); }
@@ -1183,25 +1313,8 @@ document.addEventListener('change', async e => {
     const file = inp.files[0];
     inp.value = '';
     try {
-      if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
-        toast('Lese PDF-Kontoauszug …');
-        const text = await pdfText(await file.arrayBuffer(), 400);
-        const res = parseStatementPdfText(text);
-        if (!res.rows.length) throw new Error('Im PDF wurden keine Buchungen erkannt. Ist es ein eingescanntes Bild? Dann bitte CSV-Export nutzen.');
-        importDraft = null;
-        const acct = detectPdfAccount(text, res.format, file.name).replace(/ …\w+$/, '');
-        buildDraft(null, file.name, res.rows, acct);
-        importDraft.account = acct;
-        importDraft.format = res.format;
-        if (res.start != null && res.end != null) importDraft.check = { expect: res.end - res.start, got: res.rows.reduce((s, r) => s + r.amountCents, 0) };
-        importDraft.file = file; importDraft.pdf = true;
-        go('#/import');
-        return;
-      }
-      const st = readStatement(decodeBankFile(await file.arrayBuffer()));
-      buildDraft(st, file.name, null, detectAccount(st, file.name).replace(/ …\w+$/, ''));
-      importDraft.file = file;
-      if (!importDraft.rows.length) throw new Error('Keine Buchungen gefunden. Bitte unter „Spalten anpassen“ prüfen.');
+      toast('Lese Kontoauszug …');
+      await draftFromFile(file.name, await file.arrayBuffer(), file.type, file);
       go('#/import');
     } catch (err) { toast(err.message, true); }
     return;
@@ -1275,18 +1388,9 @@ document.addEventListener('click', async e => {
       toast(Store.calStatus === 'ok' ? 'Kalender abgeglichen ✅' : 'Kalender: ' + Store.calStatus, Store.calStatus !== 'ok'); route();
     }
     else if (a === 'commitImport' && importDraft) {
-      const rows = importDraft.rows.filter(r => r.include);
-      const saved = Store.saveMany('money', rows.map(r => ({ date: r.date, amountCents: r.amountCents, category: r.category, note: (r.name || r.purpose || '').slice(0, 80), name: r.name, purpose: r.purpose, imp: r.imp, src: r.src || 'bank', acct: importDraft.account || (r.src === 'paypal' ? 'PayPal' : 'Girokonto'), ...(r.xfer ? { xfer: true } : {}) })));
-      for (const r of rows) if (r.changed && r.name) upsertRule(r.name, r.category);
-      const taxRows = rows.map((r, i) => [r, saved[i]]).filter(([r]) => r.taxOn && r.amountCents < 0);
-      if (taxRows.length) linkTax(taxRows.map(([r, m]) => [m, r.tax]));
-      const last = rows.map(r => r.date).sort().pop();
-      if (importDraft.file) {
-        try { await Store.addDoc(await importDraft.file.arrayBuffer(), importDraft.file.name, importDraft.pdf ? 'application/pdf' : 'text/csv', { kind: 'kontoauszug', year: last.slice(0, 4), acct: importDraft.account }); } catch { /* nicht kritisch */ }
-      }
-      importDraft = null;
-      toast(`${rows.length} Buchungen übernommen${taxRows.length ? `, ${taxRows.length} davon in Steuer` : ''}`);
-      S = Store.state; go(`#/geld?p=m&m=${last.slice(0, 7)}`);
+      const r = await commitImportDraft();
+      toast(`${r.n} Buchungen übernommen${r.nTax ? `, ${r.nTax} davon in Steuer` : ''}`);
+      go(`#/geld?p=m&m=${r.last.slice(0, 7)}`);
     }
     else if (a === 'commitTaxImport' && taxDraft) {
       const rows = taxDraft.rows.filter(r => r.include);
@@ -1341,7 +1445,7 @@ document.addEventListener('click', async e => {
     }
     else if (a === 'impbank' && importDraft) { importDraft.account = b.dataset.v; const keep = window.scrollY; route(); window.scrollTo(0, keep); }
     else if (a === 'saleText') {
-      const x = byId('sales', b.dataset.id), txt = saleText(x);
+      const x = byId('sales', b.dataset.id), txt = saleText(x, b.dataset.plat || 'ka');
       try { await navigator.clipboard.writeText(txt); toast('Anzeigentext kopiert 📋'); } catch { prompt('Text kopieren:', txt); }
     }
     else if (a === 'backupOut') {
@@ -1369,7 +1473,7 @@ document.addEventListener('click', async e => {
       S = Store.state; toast(`${p}: bezahlt ✅`); route();
     }
     else if (a === 'gmConnect') {
-      try { await Store.B.gmailConnect(); toast('Gmail verbunden'); await gmailSearch(); } catch (err) { toast(err.message, true); }
+      try { await Store.B.gmailConnect(true); toast('Gmail verbunden'); await gmailSearch(); } catch (err) { toast(err.message, true); }
     }
     else if (a === 'gmSearch') { await gmailSearch(); }
     else if (a === 'gmAll' || a === 'gmNone') { document.querySelectorAll('[data-gmi]:not([disabled])').forEach(c => { c.checked = a === 'gmAll'; }); }
@@ -1390,6 +1494,12 @@ document.addEventListener('click', async e => {
       if (!confirm('Sparziel löschen?')) return;
       Store.save('meta', { id: 'goals', value: metaGet('goals', []).filter(g => g.id !== b.dataset.id) }); S = Store.state; route();
     }
+    else if (a === 'autoSetup' || a === 'autoRun') {
+      try { if (!Store.B.xConnected()) await Store.B.gmailConnect(a === 'autoRun'); toast('Prüfe Drive-Ordner und Gmail …'); await runAuto(false); } catch (err) { toast(err.message, true); }
+    }
+    else if (a === 'receiptRe' && receiptDraft) { const f = b.closest('form'); receiptDraft.shop = f.elements.shop.value; receiptDraft.total = Math.abs(parseEuro(f.elements.total.value || '0')); receiptDraft.date = f.elements.date.value; route(); }
+    else if (a === 'copyVal') { try { await navigator.clipboard.writeText(b.dataset.v); toast('Kopiert: ' + b.dataset.v); } catch { prompt('Kopieren:', b.dataset.v); } }
+    else if (a === 'salePriceUse') { const x = byId('sales', b.dataset.id), h = salePriceHint(x); Store.save('sales', { ...x, priceCents: h.offer, minCents: h.min }); S = Store.state; toast(`Preis ${eur(h.offer)}, VB ab ${eur(h.min)}`); route(); }
     else if (a === 'appUpdate') appUpdate(b.classList.contains('updbar'));
     else if (a === 'sortSet') sortApply(b.dataset.ids.split(','), b.dataset.name, b.dataset.v);
     else if (a === 'sortUndo') {
@@ -1583,6 +1693,39 @@ function elsterChecks(y) {
     { ok: !taxSuggestions(y).length, txt: 'Vorschläge aus Kontoauszügen geprüft' },
   ].map(x => ({ ...x, key: x.txt.slice(0, 30), ok: x.ok || !!man[x.txt.slice(0, 30)] }));
 }
+/* ---------- ELSTER-Ausfüllhilfe ---------- */
+function vElster(_, q) {
+  const y = Number(q.get('j')) || new Date().getFullYear(), v = metaGet('elster' + y, {});
+  const items = S.tax.filter(t => t.year === y), by = c => items.filter(t => t.category === c), sum = a => a.reduce((s, t) => s + (t.amountCents || 0), 0);
+  const val = (label, value, hint) => `<li><span class="grow"><b>${esc(label)}</b>${hint ? `<small>${hint}</small>` : ''}</span>${value !== '' && value != null ? `<button class="chip" data-act="copyVal" data-v="${esc(String(value))}" title="Kopieren">${esc(String(value))} 📋</button>` : ''}</li>`;
+  const num = c => (c / 100).toFixed(2).replace('.', ',');
+  const list = a => a.length ? `<small>${a.map(t => `${esc(t.title)}: ${eur(t.amountCents)}`).join(' · ')}</small>` : '';
+  const d1 = Math.max(0, 179 - (v.off1 || 0)), d2 = Math.max(0, 28 - (v.off2 || 0)), d3 = Math.max(0, 45 - (v.off3 || 0));
+  const fahrt = by('wk_fahrt'), am = by('wk_arbeitsmittel'), so = by('wk_sonst'), fb = by('wk_fortbildung'), ho = by('wk_homeoffice');
+  const wk = sum(fahrt) + sum(am) + sum(so) + sum(fb) + sum(ho);
+  const vs = by('vorsorge'), kb = by('kinderbetreuung'), sp = by('spenden'), kr = by('krankheit'), hh = by('haushalt');
+  const sec = (title, body, note) => `<section class="card"><h2>${title}</h2><ul class="list">${body}</ul>${note ? `<p class="muted small">${note}</p>` : ''}</section>`;
+  return {
+    title: 'ELSTER-Hilfe ' + y, back: `#/steuer?j=${y}`,
+    body: `<p class="muted pad small">In ELSTER (Mein ELSTER → Formulare → Einkommensteuer ${y}) die Anlage öffnen, das Feld mit diesem Namen suchen und den Wert eintragen. 📋 antippen = kopieren. Die Werte vom Arbeitgeber (Lohnsteuerbescheinigung) kommen über „Belegabruf“ automatisch.</p>
+    ${sec('Anlage N – Werbungskosten', `
+      ${val('Wege Wohnung – erste Tätigkeitsstätte (1): Arbeitstage', v.kmNbg ? d1 : '', '01.01.–20.09., einfache Entfernung ' + (v.kmNbg ? Math.floor(v.kmNbg) + ' km' : '–') + ', mit Firmenwagen')}
+      ${val('… Entfernung (km)', v.kmNbg ? Math.floor(v.kmNbg) : '')}
+      ${val('Wege Wohnung – erste Tätigkeitsstätte (2): Arbeitstage', d2, '21.09.–31.12., nur Mi + Fr, mit Firmenwagen')}
+      ${val('… Entfernung (km)', Math.floor(v.kmRgb || 105))}
+      ${val('Homeoffice-Pauschale: Anzahl der Tage', d3, 'Tage ganz zu Hause gearbeitet (6 € je Tag, max. 210 Tage)')}
+      ${am.length ? val('Arbeitsmittel', num(sum(am)), list(am)) : ''}
+      ${fb.length ? val('Fortbildungskosten', num(sum(fb)), list(fb)) : ''}
+      ${so.length ? val('Weitere Werbungskosten (z. B. Telefon, Internet)', num(sum(so)), list(so)) : ''}`,
+      `Werbungskosten gesamt ca. <b>${eur(wk)}</b> – ${wk > 123000 ? '✅ mehr als die Pauschale von 1.230 €, Eintragen lohnt sich.' : '⚠️ unter 1.230 € – das Finanzamt rechnet dann automatisch mit der Pauschale.'} Pendlerpauschale ${y >= 2026 ? '2026: 0,38 € ab dem 1. km' : ''}. Firmenwagen: im Formular „Firmenwagen“ ankreuzen.`)}
+    ${vs.length ? sec('Anlage Vorsorgeaufwand', vs.map(t => val(t.title, num(t.amountCents), /haftpflicht/i.test(t.title) ? 'Feld: Haftpflichtversicherungen' : /kranken|zusatz/i.test(t.title) ? 'Feld: Wahlleistungen / Zusatzversicherungen (Kranken)' : 'Weitere sonstige Vorsorgeaufwendungen')).join(''), 'Gesetzliche Kranken-, Pflege-, Renten- und Arbeitslosenversicherung kommen automatisch von der Lohnsteuerbescheinigung. Haftpflicht & Zusatzversicherung wirken meist nur, wenn der Höchstbetrag nicht schon ausgeschöpft ist.') : ''}
+    ${kb.length ? sec('Anlage Kind – Kinderbetreuungskosten', kb.map(t => val(t.title, num(t.amountCents), 'Art: Kindergarten/Kita · Zeitraum 01.01.–31.12. · Name und Anschrift der Einrichtung angeben')).join('') + val('Steuerfreie Erstattung vom Arbeitgeber', '', 'Betrag vom Arbeitgeber-Kita-Zuschuss hier eintragen – er wird abgezogen'), '80 % der Kosten, max. 4.800 € pro Kind. Nur der Teil, den du <b>selbst</b> gezahlt hast und den der Arbeitgeber nicht steuerfrei erstattet hat, zählt. Verpflegung/Essensgeld zählt nicht.') : ''}
+    ${sp.length ? sec('Anlage Sonderausgaben – Spenden', sp.map(t => val(t.title, num(t.amountCents), 'Zuwendungen an steuerbegünstigte Organisationen')).join(''), 'Bis 300 € pro Spende reicht der Kontoauszug als Nachweis.') : ''}
+    ${kr.length ? sec('Anlage Außergewöhnliche Belastungen – Krankheitskosten', val('Krankheitskosten gesamt', num(sum(kr)), list(kr)), 'Wirkt nur über der „zumutbaren Belastung“ (abhängig von Einkommen, Familienstand, Kindern) – ELSTER rechnet das selbst. Rezepte/Quittungen aufheben.') : ''}
+    ${hh.length ? sec('Anlage Haushaltsnahe Aufwendungen', hh.map(t => val(t.title, num(t.amountCents), 'Nur Arbeitskosten laut Rechnung, per Überweisung bezahlt (nicht bar)')).join('')) : ''}
+    <p class="muted pad small">Hinweis: Das ist eine Ausfüllhilfe, keine Steuerberatung. Feldnamen können sich in ELSTER leicht unterscheiden – im Zweifel die Suche in ELSTER nutzen.</p>`,
+  };
+}
 function elsterCard(y) {
   const c = elsterChecks(y), done = c.filter(x => x.ok).length, v = metaGet('elster' + y, {});
   return `<section class="card"><div class="split"><h2>Checkliste ELSTER ${y}</h2><b>${done}/${c.length}</b></div><div class="prog"><i style="width:${Math.round(done / c.length * 100)}%"></i></div>
@@ -1649,8 +1792,48 @@ const SALE_COND = { neu: 'Neu / OVP', wieneu: 'Wie neu', sehrgut: 'Sehr gut', gu
 const SALE_STATUS = { lager: '📦 Lager (noch nicht inseriert)', entwurf: '📝 Entwurf', online: '🟢 Online', reserviert: '🟡 Reserviert', verkauft: '✅ Verkauft' };
 const saleProfit = x => (x.soldCents || 0) - (x.buyCents || 0) - (x.partner ? Math.round((x.soldCents || 0) / 2) : 0);
 const saleQ = x => encodeURIComponent((x.title || '').split(',')[0].trim());
-function saleText(x) {
-  return `${x.title}\n\nZustand: ${SALE_COND[x.condition] || ''}\n${x.specs ? '\n' + x.specs + '\n' : ''}${x.desc ? '\n' + x.desc + '\n' : ''}\nPreis: ${x.priceCents ? eur(x.priceCents) : 'VB'}${x.minCents ? ' VB' : ''}\nVersand möglich, Abholung in Regensburg. Privatverkauf – keine Garantie, Rücknahme oder Gewährleistung.`;
+// Eckdaten aus Titel/Specs erkennen (für Text und Hashtags)
+function saleFacts(x) {
+  const t = `${x.title} ${x.specs || ''}`;
+  const f = [];
+  const cpu = t.match(/\b(i[3579]-?\s?\d{4,5}\w*|ryzen\s?[3579]\s?\w*|m[1-4]( pro| max)?|celeron\s?\w*|snapdragon\s?\w*)\b/i); if (cpu) f.push('Prozessor: ' + cpu[0]);
+  const ram = t.match(/\b(\d{1,3})\s?gb\s?(ram|ddr\d?)?\b/i); if (ram) f.push('Arbeitsspeicher: ' + ram[1] + ' GB');
+  const ssd = t.match(/\b(\d{3,4}\s?gb|\d\s?tb)\s?(ssd|nvme|hdd)\b/i); if (ssd) f.push('Speicher: ' + ssd[0].toUpperCase());
+  const scr = t.match(/\b(\d{2}(?:[.,]\d)?)\s?("|zoll|inch)/i); if (scr) f.push('Display: ' + scr[1] + ' Zoll');
+  if (/win(dows)?\s?11/i.test(t)) f.push('Windows 11'); else if (/win(dows)?\s?10/i.test(t)) f.push('Windows 10');
+  return f;
+}
+function saleText(x, plat = 'ka') {
+  const cond = SALE_COND[x.condition] || '', facts = saleFacts(x), specs = (x.specs || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
+  const bullets = [...new Set([...facts, ...specs])].map(s => '• ' + s.replace(/^[•\-*]\s*/, '')).join('\n');
+  const price = x.priceCents ? eur(x.priceCents) : 'VB';
+  if (plat === 'ebay') return `${x.title.slice(0, 80)}\n\nArtikelzustand: ${cond}\n\nTechnische Daten:\n${bullets || '• siehe Fotos'}\n${x.desc ? `\nBeschreibung / Lieferumfang:\n${x.desc}\n` : ''}\nVersand versichert mit DHL. Bei Fragen gerne melden.\n\nPrivatverkauf: keine Garantie, keine Rücknahme, keine Gewährleistung.`;
+  if (plat === 'vinted') {
+    const tags = [...new Set(x.title.toLowerCase().split(/[^a-z0-9äöü]+/).filter(w => w.length > 2 && !/^(mit|und|für|gb|der|die|das)$/.test(w)).slice(0, 5))].map(w => '#' + w).join(' ');
+    return `${x.title}\n\nZustand: ${cond}\n${bullets}\n${x.desc ? '\n' + x.desc + '\n' : ''}\nSchneller Versand 📦\n${tags} #${(SALE_KINDS[x.kind] || '').split(' ').pop().toLowerCase()} #technik`;
+  }
+  return `${x.title}\n\nZustand: ${cond}\n${bullets ? '\n' + bullets + '\n' : ''}${x.desc ? '\n' + x.desc + '\n' : ''}\nPreis: ${price}${x.minCents ? ' VB' : ''}\nAbholung in Regensburg oder Versand (Käufer zahlt Versand). PayPal Freunde nur bei Abholung.\n\nPrivatverkauf – keine Garantie, Rücknahme oder Gewährleistung.`;
+}
+// Preisvorschlag: eigene verkaufte Geräte + ausgelesener eBay-Screenshot (verkaufte Angebote)
+const median = a => { const b = [...a].sort((p, q) => p - q); return b.length ? (b.length % 2 ? b[(b.length - 1) / 2] : Math.round((b[b.length / 2 - 1] + b[b.length / 2]) / 2)) : 0; };
+function salePriceHint(x) {
+  const words = nk(x.title).length ? x.title.toLowerCase().split(/[^a-z0-9äöü]+/).filter(w => w.length > 2) : [];
+  const sim = S.sales.filter(y => y.id !== x.id && y.status === 'verkauft' && y.soldCents && (y.kind === x.kind || !x.kind) && y.title.toLowerCase().split(/[^a-z0-9äöü]+/).filter(w => words.includes(w)).length >= 2);
+  const own = sim.length ? { n: sim.length, med: median(sim.map(y => y.soldCents)) } : null;
+  const mk = x.market || null;
+  const base = mk?.med || own?.med || 0;
+  return { own, mk, offer: base ? Math.ceil(base * 1.08 / 500) * 500 : 0, min: base ? Math.floor(base * 0.9 / 500) * 500 : 0 };
+}
+function parseSoldPrices(text) {
+  const out = [];
+  for (const l of text.split(/\n/)) {
+    if (/versand|lieferung|porto|\+\s*eur|\+\s*\d/i.test(l)) continue;
+    for (const m of l.matchAll(/(?:EUR|€)\s?(\d{1,4}(?:\.\d{3})*,\d{2})|(\d{1,4}(?:\.\d{3})*,\d{2})\s?(?:EUR|€)/g)) {
+      const c = Math.round(parseFloat((m[1] || m[2]).replace(/\./g, '').replace(',', '.')) * 100);
+      if (c >= 100 && c < 1000000) out.push(c);
+    }
+  }
+  return out;
 }
 function vSales(_, q) {
   const f = q.get('f') || 'aktiv';
@@ -1691,7 +1874,12 @@ function vSaleEdit(id) {
       <a class="btn small" target="_blank" rel="noopener" href="https://www.ebay.de/sch/i.html?_nkw=${saleQ(x)}&LH_Sold=1&LH_Complete=1">eBay: verkaufte Preise</a>
       <a class="btn small" target="_blank" rel="noopener" href="https://www.kleinanzeigen.de/s-${saleQ(x)}/k0">Kleinanzeigen</a>
       <a class="btn small" target="_blank" rel="noopener" href="https://www.vinted.de/catalog?search_text=${saleQ(x)}">Vinted</a></div>
-    <h2>Anzeige aufgeben</h2><div class="row wrap"><button class="btn small primary" data-act="saleText" data-id="${x.id}">📋 Text kopieren</button>
+    ${(() => { const h = salePriceHint(x); return `<h2>💡 Preisvorschlag</h2>
+      ${h.mk ? `<p class="small">eBay verkauft (Screenshot ${fd(h.mk.date)}): <b>${h.mk.n} Preise</b>, Mitte <b>${eur(h.mk.med)}</b> (${eur(h.mk.min)}–${eur(h.mk.max)})</p>` : ''}
+      ${h.own ? `<p class="small">Deine ${h.own.n} ähnlichen Verkäufe: Mitte <b>${eur(h.own.med)}</b></p>` : ''}
+      ${h.offer ? `<div class="split"><span>Vorschlag: <b>${eur(h.offer)}</b>, VB ab <b>${eur(h.min)}</b></span><button class="btn small primary" data-act="salePriceUse" data-id="${x.id}">Übernehmen</button></div>` : '<p class="muted small">Noch keine Vergleichspreise. Öffne „eBay: verkaufte Preise“, mach einen Screenshot der Liste und lade ihn hier hoch.</p>'}
+      <label class="btn small">📸 Screenshot „eBay verkauft“ auslesen<input class="vh" type="file" accept="image/*" multiple data-marketshot="${x.id}"></label>`; })()}
+    <h2>Anzeige aufgeben</h2><div class="row wrap"><button class="btn small primary" data-act="saleText" data-id="${x.id}" data-plat="ka">📋 Text Kleinanzeigen</button><button class="btn small" data-act="saleText" data-id="${x.id}" data-plat="ebay">📋 Text eBay</button><button class="btn small" data-act="saleText" data-id="${x.id}" data-plat="vinted">📋 Text Vinted</button></div><div class="row wrap">
       ${x.pKa ? '<a class="btn small" target="_blank" rel="noopener" href="https://www.kleinanzeigen.de/p-anzeige-aufgeben.html">Kleinanzeigen ›</a>' : ''}
       ${x.pEbay ? '<a class="btn small" target="_blank" rel="noopener" href="https://www.ebay.de/sl/prelist/suggest">eBay ›</a>' : ''}
       ${x.pVinted ? '<a class="btn small" target="_blank" rel="noopener" href="https://www.vinted.de/items/new">Vinted ›</a>' : ''}</div>
@@ -1728,8 +1916,8 @@ function gmGuess(txt) {
 }
 function vGmail(_, q) {
   const y = Number(q.get('j')) || new Date().getFullYear();
-  if (gmailDraft.year !== y) gmailDraft = { year: y, rows: [], q: `has:attachment filename:pdf (rechnung OR beitragsrechnung OR invoice OR abrechnung OR bescheinigung OR quittung) after:${y}/01/01 before:${y + 1}/01/01` };
-  const ok = Store.B?.gmail && Date.now() < Store.B.gmailExp;
+  if (gmailDraft.year !== y) gmailDraft = { year: y, rows: [], q: `${GMAIL_Q} after:${y}/01/01 before:${y + 1}/01/01` };
+  const ok = Store.B?.xConnected?.();
   const items = S.tax.filter(t => t.year === y);
   const rows = gmailDraft.rows;
   return {
@@ -1744,9 +1932,9 @@ function vGmail(_, q) {
       <div class="stickybar"><button class="btn primary" data-act="gmImport">${rows.filter(r => r.sel && !r.done).length} Belege übernehmen</button></div>` : ''}`,
   };
 }
-async function gmailSearch() {
-  const inp = document.querySelector('[data-gmq]'); if (inp) gmailDraft.q = inp.value;
-  toast('Suche in Gmail …');
+async function gmailSearch(quiet) {
+  const inp = quiet ? null : document.querySelector('[data-gmq]'); if (inp) gmailDraft.q = inp.value;
+  if (!quiet) toast('Suche in Gmail …');
   const res = await Store.B.gm('messages?maxResults=60&q=' + encodeURIComponent(gmailDraft.q));
   const rows = [];
   for (const m of res.messages || []) {
@@ -1763,7 +1951,7 @@ async function gmailSearch() {
       rows.push({ id: m.id, att: p.body.attachmentId, file: p.filename, from, subject, date, cat: g.cat, taxId: g.taxId, sel: !done && g.cat !== 'sonstiges', done });
     }
   }
-  gmailDraft.rows = rows; toast(`${rows.length} PDF-Rechnungen gefunden`); route();
+  gmailDraft.rows = rows; if (!quiet) { toast(`${rows.length} PDF-Rechnungen gefunden`); route(); }
 }
 async function gmailImport() {
   document.querySelectorAll('[data-gmi]').forEach(c => { gmailDraft.rows[c.dataset.gmi].sel = c.checked; });
@@ -1812,6 +2000,59 @@ function parseListing(text) {
   const kind = /laptop|notebook|thinkpad|macbook|elitebook|latitude/i.test(t) ? 'laptop' : /iphone|galaxy|pixel|handy|smartphone|ipad|tablet/i.test(t) ? 'handy' : /monitor|bildschirm|display/i.test(t) ? 'monitor' : /router|fritz|switch|access point|ubiquiti/i.test(t) ? 'netzwerk' : /drucker|printer/i.test(t) ? 'drucker' : /ssd|ram|ddr|grafikkarte|gpu|cpu|festplatte/i.test(t) ? 'komponente' : /playstation|xbox|nintendo|switch/i.test(t) ? 'konsole' : /pc|desktop|tower|mini-pc/i.test(t) ? 'pc' : 'zubehoer';
   const sold = /verkauft|reserviert/i.test(t) ? (/verkauft/i.test(t) ? 'verkauft' : 'reserviert') : 'online';
   return { platform, priceCents: prices[0] || 0, title, kind, status: sold };
+}
+/* ---------- Kassenbon fotografieren ---------- */
+let receiptDraft = null;
+function parseReceipt(text) {
+  const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean);
+  const amt = l => [...l.matchAll(/(-?\d{1,4}(?:[.\s]\d{3})*[,.]\d{2})(?!\d)/g)].map(m => Math.round(parseFloat(m[1].replace(/[.\s](?=\d{3})/g, '').replace(',', '.')) * 100));
+  let total = 0;
+  for (const re of [/zu zahlen|summe|gesamt(betrag)?|total|endbetrag|betrag eur/i, /ec-?karte|kartenzahlung|girocard|visa|mastercard|bar\b|gegeben/i]) {
+    for (const l of lines) if (re.test(l) && !/zwischen|mwst|netto|steuer/i.test(l)) { const a = amt(l).filter(x => x > 0); if (a.length) { total = Math.max(...a); break; } }
+    if (total) break;
+  }
+  if (!total) { const all = lines.flatMap(amt).filter(x => x > 0 && x < 500000); total = all.length ? Math.max(...all) : 0; }
+  let date = '';
+  for (const m of text.matchAll(/\b(\d{1,2})[.\/-](\d{1,2})[.\/-](20\d{2}|\d{2})\b/g)) {
+    const y = m[3].length === 2 ? '20' + m[3] : m[3], d = `${y}-${pad(+m[2])}-${pad(+m[1])}`;
+    if (+m[2] >= 1 && +m[2] <= 12 && +m[1] >= 1 && +m[1] <= 31 && d <= today() && d >= '2020-01-01') { date = d; break; }
+  }
+  const shop = (lines.find(l => /[a-zäöü]{3,}/i.test(l) && !/^(kassenbon|beleg|rechnung|quittung|kundenbeleg|willkommen)/i.test(l) && !/\d{4,}/.test(l)) || '').replace(/[^\p{L}\p{N} .&'-]/gu, '').slice(0, 40);
+  return { total, date, shop };
+}
+function receiptMatches(r) {
+  if (!r.total) return [];
+  const t = r.date ? new Date(r.date).getTime() : Date.now();
+  return S.money.filter(m => m.amountCents === -r.total && Math.abs(new Date(m.date).getTime() - t) <= (r.date ? 5 : 45) * 864e5)
+    .map(m => ({ m, score: (r.shop && nk(m.name || '').includes(nk(r.shop).slice(0, 5)) ? 10 : 0) - Math.abs(new Date(m.date).getTime() - t) / 864e5 }))
+    .sort((a, b) => b.score - a.score).map(x => x.m).slice(0, 6);
+}
+async function receiptFromPhoto(file) {
+  toast('Lese Kassenbon … (beim ersten Mal ca. 20 s)');
+  const blob = await shrink(file);
+  const text = await ocrText(blob);
+  receiptDraft = { blob, ...parseReceipt(text), text: text.slice(0, 2000) };
+  go('#/bon');
+}
+function vReceipt() {
+  const r = receiptDraft;
+  if (!r) return { title: 'Kassenbon', back: '#/geld', body: '<p class="muted pad">Bitte unter Geld „🧾 Kassenbon“ antippen und ein Foto machen.</p>' };
+  const ms = receiptMatches(r);
+  return {
+    title: 'Kassenbon', back: '#/geld',
+    body: `<form class="card form" data-receipt>
+      <p class="small">Erkannt – bitte kurz prüfen:</p>
+      <label class="field"><span>Laden</span><input name="shop" value="${esc(r.shop)}"></label>
+      <div class="grid2"><label class="field"><span>Betrag (€)</span><input name="total" inputmode="decimal" value="${r.total ? (r.total / 100).toFixed(2).replace('.', ',') : ''}"></label>
+      <label class="field"><span>Datum</span><input name="date" type="date" value="${esc(r.date || today())}"></label></div>
+      <button class="btn small" type="button" data-act="receiptRe">🔄 Passende Buchung neu suchen</button>
+      <h2>Gehört zu …</h2>
+      ${ms.length ? ms.map((m, i) => `<label class="selrow"><input type="radio" name="mid" value="${m.id}" ${i === 0 ? 'checked' : ''}><span class="date">${fd(m.date).slice(0, 6)}</span><span><b>${esc(m.name || m.category)}</b><small>${esc(m.category)} · ${esc(m.acct || '')}${m.taxId ? ' · 🧾 Steuer' : ''}</small></span><span class="amt neg">${eur(m.amountCents)}</span></label>`).join('') : '<p class="muted small">Keine passende Buchung gefunden (Auszug noch nicht importiert oder bar bezahlt).</p>'}
+      <label class="selrow"><input type="radio" name="mid" value="neu" ${ms.length ? '' : 'checked'}><span>💵</span><span><b>Neue Barzahlung anlegen</b><small>wird unter Geld → Bargeld gebucht</small></span></label>
+      <label class="small"><input type="checkbox" name="tax"> auch zur Steuer ${(r.date || today()).slice(0, 4)} (z. B. Arbeitsmaterial, Apotheke)</label>
+      <button class="btn primary" type="submit">🧾 Beleg speichern</button></form>
+      <details class="card"><summary class="small">Erkannter Text</summary><pre class="small" style="white-space:pre-wrap">${esc(r.text)}</pre></details>`,
+  };
 }
 async function saleFromShots(files) {
   let last = null;
@@ -1900,6 +2141,40 @@ function taxTipsCard(y) {
 }
 
 /* ---------- Schulden: wem schulde ich was, wer schuldet mir ---------- */
+/* ---------- Schuldenfrei-Plan ---------- */
+const debtRest = x => Math.max(0, (x.amount || 0) - (x.pays || []).reduce((s, p) => s + p.c, 0));
+const monthIdx = d => { const [y, m] = d.split('-').map(Number); return y * 12 + m - 1; };
+const idxLabel = i => `${monthName(`${Math.floor(i / 12)}-${pad(i % 12 + 1)}`)}`;
+// durchschnittlicher Verkaufserlös pro Monat (letzte 6 Monate) × Anteil für Schulden
+function saleExtraPerMonth(pct = 40) {
+  const from = monthIdx(today()) - 6;
+  const sold = S.sales.filter(x => x.status === 'verkauft' && x.soldDate && monthIdx(x.soldDate) >= from && monthIdx(x.soldDate) < monthIdx(today()));
+  return Math.round(sold.reduce((s, x) => s + (x.soldCents || 0) - (x.partner ? Math.round((x.soldCents || 0) / 2) : 0), 0) / 6 * pct / 100);
+}
+function debtPlan(extra) {
+  const now = monthIdx(today());
+  const ds = metaGet('debts', []).filter(x => x.dir !== 'mir' && debtRest(x)).map(x => ({ x, rest: debtRest(x), rate: x.rate || 0, start: x.rateStart ? Math.max(now, monthIdx(x.rateStart)) : now, end: null }));
+  for (let m = now; m < now + 240 && ds.some(d => d.rest > 0); m++) {
+    for (const d of ds) if (d.rest > 0 && d.rate && m >= d.start) { d.rest -= Math.min(d.rate, d.rest); if (!d.rest) d.end = m; }
+    let e = extra;   // Schneeball: Extra-Geld auf die kleinste offene Schuld
+    while (e > 0) { const t = ds.filter(d => d.rest > 0).sort((a, b) => a.rest - b.rest)[0]; if (!t) break; const p = Math.min(e, t.rest); t.rest -= p; e -= p; if (!t.rest) t.end = m; }
+  }
+  const open = ds.filter(d => d.end === null);
+  return { ds, end: open.length ? null : Math.max(now, ...ds.map(d => d.end)), open };
+}
+function debtPlanCard() {
+  const all = metaGet('debts', []).filter(x => x.dir !== 'mir');
+  const total = all.reduce((s, x) => s + (x.amount || 0), 0), rest = all.reduce((s, x) => s + debtRest(x), 0);
+  if (!rest) return '';
+  const extra = saleExtraPerMonth(), a = debtPlan(0), b = debtPlan(extra), rates = all.filter(x => debtRest(x)).reduce((s, x) => s + (x.rate || 0), 0);
+  const line = d => `<li><span class="grow"><b>${esc(d.x.person)}</b><small>${eur(debtRest(d.x))} offen${d.x.rate ? ` · ${eur(d.x.rate)}/Monat` : ' · keine feste Rate'}</small></span><span class="small">${d.end !== null ? '✅ ' + idxLabel(d.end) : '❔'}</span></li>`;
+  return `<section class="card plan"><h2>🎯 Schuldenfrei-Plan</h2>
+    <div class="split"><span>Abbezahlt</span><b>${eur(total - rest)} von ${eur(total)}</b></div><div class="prog"><i style="width:${Math.round((total - rest) / total * 100)}%"></i></div>
+    <div class="grid2"><div><small>Nur mit Raten (${eur(rates)}/Monat)</small><b>${a.end !== null ? idxLabel(a.end) : 'offen'}</b></div><div><small>+ 40 % aus Verkäufen (≈ ${eur(extra)}/Monat)</small><b class="pos">${b.end !== null ? idxLabel(b.end) : 'offen'}</b></div></div>
+    <ul class="list">${b.ds.sort((p, q) => (p.end ?? 9e9) - (q.end ?? 9e9)).map(line).join('')}</ul>
+    ${b.open.length ? `<p class="muted small">❔ = noch kein Ende planbar: bei ${b.open.map(d => esc(d.x.person)).join(', ')} fehlt eine Rate. Über ✏️ „Rate pro Monat“ eintragen.</p>` : ''}
+    <p class="muted small">Verkaufs-Schätzung: Durchschnitt deiner Verkäufe der letzten 6 Monate (ohne Partner-Anteil) × 40 %, geht immer zuerst auf die kleinste Schuld.</p></section>`;
+}
 function vDebts(_, q) {
   const list = metaGet('debts', []), edit = q.get('edit'), e = edit ? list.find(x => x.id === edit) || {} : null;
   const rest = x => Math.max(0, (x.amount || 0) - (x.pays || []).reduce((s, p) => s + p.c, 0));
@@ -1911,11 +2186,12 @@ function vDebts(_, q) {
   const per = {}; for (const x of ich) per[x.person] = (per[x.person] || 0) - rest(x); for (const x of mir) per[x.person] = (per[x.person] || 0) + rest(x); for (const x of auto) per[x.person] = (per[x.person] || 0) - x.c;
   const card = x => { const r = rest(x), paid = (x.amount || 0) - r; return `<section class="card"><div class="split"><h2>${x.dir === 'mir' ? '⬅️' : '➡️'} ${esc(x.person)}</h2><span><a class="icon" href="#/schulden?edit=${x.id}">✏️</a><button class="icon" data-act="delDebt" data-id="${x.id}">🗑️</button></span></div>
     <div class="split"><b class="${x.dir === 'mir' ? 'pos' : 'neg'}">${eur(r)} offen</b><span class="muted">von ${eur(x.amount)}</span></div><div class="prog"><i style="width:${x.amount ? Math.round(paid / x.amount * 100) : 0}%"></i></div>
-    <small class="muted">${x.dir === 'mir' ? 'schuldet mir' : 'ich schulde'} · seit ${fd(x.date)}${x.due ? ` · fällig ${fd(x.due)}` : ''}${x.note ? ' · ' + esc(x.note) : ''}${(x.pays || []).length ? ` · ${x.pays.length} Zahlung(en): ${x.pays.map(p => fd(p.d).slice(0, 6) + ' ' + eur(p.c)).join(', ')}` : ''}</small>
+    <small class="muted">${x.dir === 'mir' ? 'schuldet mir' : 'ich schulde'}${x.rate ? ` · Rate ${eur(x.rate)}/Monat${x.rateStart ? ' ab ' + fd(x.rateStart) : ''}` : ''} · seit ${fd(x.date)}${x.due ? ` · fällig ${fd(x.due)}` : ''}${x.note ? ' · ' + esc(x.note) : ''}${(x.pays || []).length ? ` · ${x.pays.length} Zahlung(en): ${x.pays.map(p => fd(p.d).slice(0, 6) + ' ' + eur(p.c)).join(', ')}` : ''}</small>
     ${r ? `<form class="row" data-debtpay="${x.id}"><input name="amt" inputmode="decimal" placeholder="Zahlung (€)" style="flex:1"><button class="btn small primary">${x.dir === 'mir' ? 'Erhalten' : 'Bezahlt'}</button></form>` : ''}</section>`; };
   return {
     title: 'Schulden',
     body: `<section class="card grid2"><div><small>Ich schulde</small><b class="neg">${eur(sumIch)}</b></div><div><small>Mir schuldet man</small><b class="pos">${eur(sumMir)}</b></div></section>
+    ${debtPlanCard()}
     ${Object.keys(per).length ? `<section class="card"><h2>Pro Person</h2><ul class="list">${Object.entries(per).sort((a, b) => a[1] - b[1]).map(([p, c]) => `<li><span class="grow"><b>${esc(p)}</b><small>${c < 0 ? 'du schuldest' : c > 0 ? 'schuldet dir' : 'ausgeglichen'}</small></span><span class="amt ${c < 0 ? 'neg' : 'pos'}">${eur(Math.abs(c))}</span></li>`).join('')}</ul></section>` : ''}
     ${auto.length ? `<section class="card"><h2>🏷️ Aus Verkäufen (50 %)</h2><ul class="list">${auto.map(x => `<li><span class="grow"><b>${esc(x.person)}</b><small>Anteil verkaufter Geräte, noch nicht bezahlt</small></span><span class="amt neg">${eur(x.c)}</span></li>`).join('')}</ul><a class="small" href="#/verkauf">→ unter Verkauf als bezahlt markieren</a></section>` : ''}
     ${ich.map(card).join('')}${mir.map(card).join('')}
@@ -1925,6 +2201,8 @@ function vDebts(_, q) {
       <label class="field"><span>Betrag (€)</span><input name="amount" inputmode="decimal" value="${e?.amount ? (e.amount / 100).toFixed(2).replace('.', ',') : ''}" required></label>
       <label class="field"><span>Seit</span><input name="date" type="date" value="${esc(e?.date || today())}"></label>
       <label class="field"><span>Zurückzahlen bis (optional)</span><input name="due" type="date" value="${esc(e?.due || '')}"></label>
+      <div class="grid2"><label class="field"><span>Rate pro Monat (€)</span><input name="rate" inputmode="decimal" value="${e?.rate ? (e.rate / 100).toFixed(2).replace('.', ',') : ''}" placeholder="optional"></label>
+      <label class="field"><span>Erste Rate am</span><input name="rateStart" type="date" value="${esc(e?.rateStart || '')}"></label></div>
       <label class="field"><span>Wofür / Notiz</span><input name="note" value="${esc(e?.note || '')}"></label>
       <button class="btn primary" type="submit">Speichern</button></form></details>
     ${done.length ? `<details class="card"><summary>✅ Erledigt (${done.length})</summary>${done.map(card).join('')}</details>` : ''}`,
