@@ -392,7 +392,7 @@ const Store = {
     const set = new Set(ids), now = Date.now();
     this.state[col] = this.state[col].filter(x => !set.has(x.id));
     for (const id of ids) this.state.deleted[id] = now;
-    if (col === 'money') for (const t of this.state.tax) if (set.has(t.moneyId)) { t.moneyId = ''; t.u = now; }
+    if (col === 'money') for (const t of this.state.tax) { const ids = (t.moneyIds || []).filter(x => !set.has(x)); if (set.has(t.moneyId) || ids.length !== (t.moneyIds || []).length) { t.moneyId = ''; t.moneyIds = ids; t.u = now; } }
     this.changed();
   },
 

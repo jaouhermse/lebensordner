@@ -777,7 +777,7 @@ async function commitImportDraft() {
 function linkTax(pairs) {
   const items = Store.saveMany('tax', pairs.map(([m, cat]) => ({
     year: Number(m.date.slice(0, 4)), category: cat, title: (m.name || m.note || m.category || 'Buchung').slice(0, 120),
-    amountCents: Math.abs(m.amountCents), date: m.date, notes: 'Aus Kontoauszug' + (m.purpose ? ': ' + m.purpose : ''), moneyId: m.id,
+    amountCents: Math.abs(m.amountCents), date: m.date, notes: 'Aus Kontoauszug' + (m.purpose ? ': ' + m.purpose : ''), moneyIds: [m.id],
   })));
   const now = Date.now();
   items.forEach((t, i) => { const m = Store.state.money.find(x => x.id === pairs[i][0].id); if (m) { m.taxId = t.id; m.u = now; } });
@@ -970,7 +970,7 @@ async function cutReceipt(m) {
 async function cutAllReceipts(y, only, quiet) {
   const items = S.tax.filter(t => t.year === y && !t.noCut && (!only || t.id === only));
   let n = 0, csv = 0, todo = [];
-  for (const t of items) for (const id of t.moneyIds || []) { const m = byId('money', id); if (m && !S.docs.some(d => d.cutFor === id)) todo.push([t, m]); }
+  for (const t of items) for (const id of taxMoneyIds(t)) { const m = byId('money', id); if (m && !S.docs.some(d => d.cutFor === id)) todo.push([t, m]); }
   if (!todo.length) return quiet ? 0 : toast('Alle Belege sind schon ausgeschnitten ✅');
   for (const [t, m] of todo) {
     ++n; if (!quiet) toast(`✂️ ${n}/${todo.length}: ${m.name || ''} ${eur(m.amountCents)}`);
@@ -999,7 +999,7 @@ function vTaxEdit(id, q) {
 }
 // Buchungen hinter einem Steuer-Eintrag: anzeigen, einzeln entfernen, falsche Buchung ganz löschen
 function taxTxSection(t) {
-  const ids = t.moneyIds || (t.moneyId ? [t.moneyId] : []);
+  const ids = taxMoneyIds(t);
   const rows = ids.map(id => byId('money', id)).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
   if (!rows.length) return '';
   const sum = rows.reduce((s, m) => s - m.amountCents, 0);
@@ -1009,11 +1009,13 @@ function taxTxSection(t) {
       <button class="icon" data-act="taxTxOut" data-tax="${t.id}" data-id="${m.id}" aria-label="Aus Steuer entfernen">✕</button><button class="icon" data-act="taxTxDel" data-tax="${t.id}" data-id="${m.id}" aria-label="Buchung löschen">🗑️</button></li>`).join('')}</ul></section>`;
 }
 function taxRecalc(t, removeId) {
-  const ids = (t.moneyIds || []).filter(id => id !== removeId && byId('money', id));
+  const ids = taxMoneyIds(t).filter(id => id !== removeId && byId('money', id));
   const sum = ids.reduce((s, id) => s - byId('money', id).amountCents, 0);
   const notes = (t.notes || '').split('\n').filter(l => { if (!/^\d{4}-\d{2}-\d{2}\s/.test(l)) return true; const m = removeId && byId('money', removeId); return !(m && l.startsWith(m.date) && l.includes((-m.amountCents / 100).toFixed(2).replace('.', ','))); }).join('\n');
-  Store.save('tax', { ...t, moneyIds: ids, amountCents: t.fixedCents ? t.amountCents : sum, notes });
+  Store.save('tax', { ...t, moneyIds: ids, moneyId: undefined, amountCents: t.fixedCents ? t.amountCents : sum, notes });
 }
+// alte Einträge haben nur 'moneyId' (eine Buchung), neue 'moneyIds' (Liste) – beides zusammen lesen
+function taxMoneyIds(t) { return [...new Set([...(t.moneyIds || []), t.moneyId].filter(Boolean))]; }
 
 function vDocs() {
   const docs = [...S.docs].sort((a, b) => (b.added || '').localeCompare(a.added || ''));
