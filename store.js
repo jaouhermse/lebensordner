@@ -1,3 +1,5 @@
+/* fetch mit Zeitlimit: ein hängender Netz-Request soll keinen Abgleich blockieren */
+function tfetch(url, opt = {}, ms = 120000) { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return fetch(url, { ...opt, signal: c.signal }).finally(() => clearTimeout(t)); }
 'use strict';
 /*
  * Mein Leben – Datenhaltung
@@ -145,14 +147,14 @@ const GoogleDrive = {
   // Google Drive nur lesen (für den Ordner „Kontoauszüge“, in den du selbst Dateien legst)
   async ro(path, raw) {
     if (!this.xConnected()) throw new Error('Bitte zuerst „Automatik verbinden“ tippen');
-    const r = await fetch('https://www.googleapis.com/drive/v3/' + path, { headers: { Authorization: 'Bearer ' + this.gmail } });
+    const r = await tfetch('https://www.googleapis.com/drive/v3/' + path, { headers: { Authorization: 'Bearer ' + this.gmail } });
     if (r.status === 401) { this.gmail = null; localStorage.removeItem('lo_xtok'); throw new Error('Google: bitte neu verbinden'); }
     if (!r.ok) throw new Error('Drive-Fehler ' + r.status + (r.status === 403 ? ' – ist die Google-Drive-API erlaubt?' : ''));
     return raw ? new Uint8Array(await r.arrayBuffer()) : r.json();
   },
   async gm(path) {
     this.xConnected();
-    const r = await fetch('https://www.googleapis.com/gmail/v1/users/me/' + path, { headers: { Authorization: 'Bearer ' + this.gmail } });
+    const r = await tfetch('https://www.googleapis.com/gmail/v1/users/me/' + path, { headers: { Authorization: 'Bearer ' + this.gmail } });
     if (r.status === 401) { this.gmail = null; throw new Error('Gmail: bitte neu verbinden'); }
     if (!r.ok) throw new Error('Gmail-Fehler ' + r.status + (r.status === 403 ? ' – ist die Gmail-API im Google-Cloud-Projekt eingeschaltet?' : ''));
     return r.json();
@@ -163,7 +165,7 @@ const GoogleDrive = {
   },
   async req(url, opt = {}) {
     if (!this.connected()) throw new NeedAuth();
-    const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + this.token } });
+    const r = await tfetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + this.token } });
     if (r.status === 401) { this.token = null; throw new NeedAuth(); }
     if (!r.ok) { const t = await r.text().catch(() => ''); const e = new Error(`Google Drive Fehler ${r.status}: ${t.slice(0, 160)}`); e.status = r.status; throw e; }
     return r;
