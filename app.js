@@ -448,19 +448,19 @@ function accounts() {
 const acctOf = m => m.acct || 'Bargeld';
 const isXfer = m => !!m.xfer || /^Umbuchung/.test(m.category || '');
 const real = rows => rows.filter(x => !isXfer(x));
-const geldNav = on => `<div class="chips subnav">${[['geld', '💶 Geld'], ['sparen', '🐷 Sparen'], ['schulden', '🤝 Schulden'], ['verkauf', '🏷️ Verkauf']].map(([k, l]) => `<a class="chip ${k === on ? 'on' : ''}" href="#/${k}">${l}</a>`).join('')}</div>`;
-function geldHero() {
-  const y = new Date().getFullYear(), ym = today().slice(0, 7);
+const geldNav = on => `<div class="chips subnav">${[['geld', '💶 Geld'], ['schulden', '🤝 Schulden'], ['verkauf', '🏷️ Verkauf'], ['sparen', '🐷 Sparen']].map(([k, l]) => `<a class="chip ${k === on ? 'on' : ''}" href="#/${k}">${l}</a>`).join('')}</div>`;
+function geldHero(y = new Date().getFullYear()) {
+  const ym = y === new Date().getFullYear() ? today().slice(0, 7) : `${y}-12`;
   const yr = real(S.money.filter(m => (m.date || '').startsWith(String(y)))), mo = real(S.money.filter(m => (m.date || '').startsWith(ym)));
   const yIn = yr.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), yOut = yr.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
   const mN = mo.reduce((s, m) => s + m.amountCents, 0);
-  return `<a class="hero" href="#/geld?p=j&m=${y}-01" style="display:block;text-decoration:none"><small>Gewinn ${y} (ohne Umbuchungen)</small><div class="big">${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}</div>
+  return `<a class="hero" href="#/geld?p=j&m=${y}-01" style="display:block;text-decoration:none"><small>Gewinn ${y}</small><div class="big">${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}</div>
       <div class="row3"><div><small>Einnahmen</small><b>${eur(yIn)}</b></div><div><small>Ausgaben</small><b>${eur(yOut)}</b></div><div><small>${esc(monthName(ym).split(' ')[0])}</small><b>${mN >= 0 ? '+' : ''}${eur(mN)}</b></div></div></a>
 `;
 }
 function vMoney(_, q) {
-  const per = q.get('p') || 'm';                        // m = Monat, j = Jahr
-  const ym = q.get('m') || today().slice(0, 7);
+  const per = q.get('p') || 'j';                        // m = Monat, j = Jahr
+  const ym = q.get('m') || (q.get('p') === 'm' ? today().slice(0, 7) : today().slice(0, 4) + '-01');
   const [y, m] = ym.split('-').map(Number);
   const f = q.get('f') || 'alle', acc = q.get('a') || '', k = q.get('k');
   const link = (o = {}) => '#/geld?' + new URLSearchParams({ p: per, m: ym, f, ...(acc ? { a: acc } : {}), ...(k ? { k } : {}), ...(q.get('sel') ? { sel: q.get('sel') } : {}), ...o }).toString().replace(/&?(a|k|sel)=(?=&|$)/g, '');
@@ -502,24 +502,18 @@ function vMoney(_, q) {
   const title = per === 'j' ? `Jahr ${y}` : monthName(ym);
   return {
     title: 'Geld', fab: `#/geld-edit/neu?m=${ym}`,
-    body: `${geldNav('geld')}${geldHero()}<div class="chips">${chip({ p: 'm', k: '' }, 'Monat', per === 'm')}${chip({ p: 'j', k: '' }, 'Jahr', per === 'j')}</div>
+    body: `${geldNav('geld')}${geldHero(y)}
     <div class="monthnav"><a class="btn small" href="${link({ m: shift(-1) })}">‹</a><b>${esc(title)}${acc ? ' · ' + esc(acc) : ''}</b><a class="btn small" href="${link({ m: shift(1) })}">›</a></div>
-    <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>${per === 'j' ? 'Gewinn ' + y : 'Übrig'}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${inc - out > 0 ? '+' : ''}${eur(inc - out)}</b></div></section>
-    ${nX ? `<p class="muted pad small">🔁 ${nX} Umbuchungen zwischen deinen eigenen Konten (z. B. an „Jaouher Mselmi“, Pocket, PayPal ↔ Bank) zählen nicht als Einnahme oder Ausgabe. <a href="${link({ f: 'um', k: '' })}">ansehen</a></p>` : ''}
-    <div class="row quick"><a class="btn" href="#/regeln">🏷️ Regeln (${S.rules.length})</a><a class="btn" href="#/budget">🎯 Budget</a>${per === 'j' ? `<button class="btn" data-act="yearPdf" data-year="${y}">📄 Jahresbericht</button>` : ''}</div>
-    ${(() => { const n = S.money.filter(isSonst).length; return n ? `<a class="card banner" href="#/sortieren">🏷️ <b>${n} Buchungen</b> in „Sonstiges“ – jetzt schnell sortieren ›</a>` : ''; })()}
     ${accCard}
     ${trend}
-    <div class="chips">${chip({ f: 'alle', k: '' }, 'Alle', f === 'alle')}${chip({ f: 'ein', k: '' }, '+ Einnahmen', f === 'ein')}${chip({ f: 'aus', k: '' }, '− Ausgaben', f === 'aus')}${nX ? chip({ f: 'um', k: '' }, '🔁 Umbuchungen', f === 'um') : ''}</div>
     ${f === 'um' ? '' : f !== 'aus' ? breakdown(inAcc.filter(x => x.amountCents > 0), 'Einnahmen nach Kategorie', 'in') : ''}
     ${f !== 'ein' && f !== 'um' ? breakdown(inAcc.filter(x => x.amountCents < 0), 'Ausgaben nach Kategorie', 'out') : ''}
-    ${!(k || qs || sel) ? `<form data-msearch class="search card"><input name="q" type="search" placeholder="🔍 Buchung suchen (Name, Zweck, Kategorie)"></form>` : `<section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2><span>${k ? `<a class="btn small" href="${link({ k: '' })}">alle</a> ` : ''}<a class="btn small" href="${link(sel ? { sel: '' } : { sel: '1' })}">${sel ? 'Fertig' : '🗑️ Auswählen'}</a></span></div>
+    ${!(k || qs || sel) ? `<div class="row pad"><button class="btn small" data-act="yearPdf" data-year="${y}">📄 Jahresbericht ${y} (PDF)</button></div>` : `<section class="card"><div class="split"><h2>${k ? esc(k) : 'Buchungen'} (${shown.length})</h2><span>${k ? `<a class="btn small" href="${link({ k: '' })}">alle</a> ` : ''}<a class="btn small" href="${link(sel ? { sel: '' } : { sel: '1' })}">${sel ? 'Fertig' : '🗑️ Auswählen'}</a></span></div>
       <form data-msearch class="search"><input name="q" type="search" placeholder="Suchen (Name, Zweck, Kategorie)" value="${esc(q.get('q') || '')}"></form>
       ${sel ? `<div class="row"><button class="btn small" data-act="mselAll">Alle angezeigten wählen</button><button class="btn small danger" data-act="mselDel">Ausgewählte löschen</button></div>
       <div class="row"><select data-mselcat><optgroup label="Ausgaben">${MONEY_OUT.map(c => `<option>${esc(c)}</option>`).join('')}</optgroup><optgroup label="Einnahmen">${MONEY_IN.map(c => `<option>${esc(c)}</option>`).join('')}</optgroup></select><button class="btn small primary" data-act="mselCat">Kategorie setzen</button></div>
       <label class="small"><input type="checkbox" data-mselrule checked> als Regel merken (gleiche Namen künftig automatisch)</label>` : ''}
-      ${shown.length ? `<ul class="list">${shown.slice(0, 400).map(rowHtml).join('')}</ul>${shown.length > 400 ? '<p class="muted small">Nur die neuesten 400 angezeigt – Monat oder Kategorie wählen.</p>' : ''}` : '<p class="muted">Keine Buchungen.</p>'}</section>`}
-    ${(() => { const ks = S.docs.filter(d => d.kind === 'kontoauszug' && (!acc || d.acct === acc)); return ks.length ? `<details class="card"><summary>📂 Kontoauszüge${acc ? ' ' + esc(acc) : ''} (${ks.length})</summary><ul class="list">${ks.map(d => docRow(d)).join('')}</ul><p class="muted small">Die Original-Auszüge – kommen mit ins ZIP für ELSTER.</p></details>` : ''; })()}`,
+      ${shown.length ? `<ul class="list">${shown.slice(0, 400).map(rowHtml).join('')}</ul>${shown.length > 400 ? '<p class="muted small">Nur die neuesten 400 angezeigt – Monat oder Kategorie wählen.</p>' : ''}` : '<p class="muted">Keine Buchungen.</p>'}</section>`}`,
   };
 }
 function vMoneyEdit(id, q) {
@@ -1638,7 +1632,7 @@ function vSparen(_, q) {
     <button class="btn primary" type="submit">Speichern</button></form></details>`;
   return {
     title: 'Sparen',
-    body: `${geldNav('sparen')}<section class="card grid3"><div><small>Gespart gesamt</small><b class="pos">${eur(total)}</b></div><div><small>Übrig ${y}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div><div><small>Sparquote</small><b>${rate} %</b></div></section>
+    body: `${geldNav('sparen')}<section class="card"><div class="split"><span>Gespart gesamt</span><b class="pos">${eur(total)}</b></div></section>
     <p class="muted pad small">Sparquote = was von deinen Einnahmen ${y} übrig bleibt (ohne Umbuchungen). Im Schnitt ${eur(Math.round((inc - out) / months))} pro Monat.${pocket.length ? ` C24-Pockets ${y}: ${pocketNet >= 0 ? '+' : ''}${eur(pocketNet)} netto in ${pocket.length} Umbuchungen.` : ''}</p>
     ${(() => { const ks = [...new Set(goals.map(g => g.konto || 'Ohne Konto'))]; return ks.length > 1 || (ks[0] && ks[0] !== 'Ohne Konto') ? `<section class="card"><h2>Konten</h2><ul class="list">${ks.map(k => { const gs = goals.filter(g => (g.konto || 'Ohne Konto') === k); const s = gs.reduce((a, g) => a + (g.saved || 0), 0), t = gs.reduce((a, g) => a + (g.target || 0), 0); return `<li><span class="grow"><b>🏦 ${esc(k)}</b><small>${gs.length} Ziel${gs.length > 1 ? 'e' : ''}: ${esc(gs.map(g => g.name).join(', '))}</small><span class="prog"><i style="width:${t ? Math.min(100, Math.round(s / t * 100)) : 0}%"></i></span></span><span class="amt pos">${eur(s)}<small class="inl"> / ${eur(t)}</small></span></li>`; }).join('')}</ul></section>` : ''; })()}
     ${goals.map(goalCard).join('')}
@@ -1699,7 +1693,7 @@ function parseSoldPrices(text) {
 function vSales(_, q) {
   const f = q.get('f') || 'aktiv';
   const all = [...S.sales].sort((a, b) => (b.u || 0) - (a.u || 0));
-  const list = all.filter(x => f === 'alle' || (f === 'verkauft' ? x.status === 'verkauft' : f === 'lager' ? x.status === 'lager' : x.status !== 'verkauft' && x.status !== 'lager'));
+  const list = all.filter(x => f === 'verkauft' ? x.status === 'verkauft' : x.status !== 'verkauft');
   const online = all.filter(x => x.status !== 'verkauft'), sold = all.filter(x => x.status === 'verkauft');
   const thumb = x => { const d = S.docs.find(d => d.saleId === x.id && /^image/.test(d.mime || '')); return d ? `<img class="thumb" data-doc="${d.id}" alt="">` : `<span class="thumb ph">${(SALE_KINDS[x.kind] || '📦').split(' ')[0]}</span>`; };
   const plats = x => [x.pVinted && 'Vinted', x.pEbay && 'eBay', x.pKa && 'Kleinanzeigen'].filter(Boolean).join(' · ');
@@ -1707,10 +1701,8 @@ function vSales(_, q) {
     title: 'Verkaufen', fab: '#/verkauf-edit/neu',
     body: `${geldNav('verkauf')}<section class="card grid3"><div><small>Im Verkauf</small><b>${online.length}</b></div><div><small>Wert (Angebot)</small><b>${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))}</b></div><div><small>Verkauft</small><b class="pos">${eur(sold.reduce((s, x) => s + (x.soldCents || 0), 0))}</b></div></section>
     <div class="row quick"><label class="btn primary">📸 Screenshot einer Anzeige lesen<input class="vh" type="file" accept="image/*" multiple data-saleshot></label></div>
-    ${partnerCard(all)}
-    ${(() => { const s = all.filter(x => x.status === 'verkauft'); const withBuy = s.filter(x => x.buyCents); const g = s.reduce((t, x) => t + saleProfit(x), 0); const lager = all.filter(x => x.status === 'lager'); return `<section class="card grid3"><div><small>Gewinn (nach Einkauf & Anteilen)</small><b class="${g < 0 ? 'neg' : 'pos'}">${eur(g)}</b></div><div><small>Einkauf erfasst</small><b>${withBuy.length}/${s.length}</b></div><div><small>📦 Im Lager</small><b>${lager.length} · ${eur(lager.reduce((t, x) => t + (x.buyCents || 0), 0))}</b></div></section>`; })()}
-    <div class="chips">${['aktiv', 'lager', 'verkauft', 'alle'].map(k => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${{ aktiv: 'Im Verkauf', lager: '📦 Lager', verkauft: 'Verkauft', alle: 'Alle' }[k]}</a>`).join('')}</div>
-    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.partner ? ' · 50 % ' + esc(x.partner) : ''}${x.debtId ? ` · ${x.debtPct ?? 40} % → ${esc(metaGet('debts', []).find(d => d.id === x.debtId)?.person || 'Schuld')}${saleDebtCents(x) ? ' (' + eur(saleDebtCents(x)) + ')' : ''}` : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
+    <div class="chips">${[['aktiv', `Im Verkauf (${online.length})`], ['verkauft', `Verkauft (${sold.length})`]].map(([k, l]) => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${l}</a>`).join('')}</div>
+    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.debtId ? ` · ${x.debtPct ?? 40} % → ${esc(metaGet('debts', []).find(d => d.id === x.debtId)?.person || 'Schuld')}${saleDebtCents(x) ? ' (' + eur(saleDebtCents(x)) + ')' : ''}` : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
     <p class="muted pad small">Tipp: Bei „Preis prüfen“ siehst du, wofür gleiche Geräte bei eBay wirklich verkauft wurden. Einnahmen aus gelegentlichen privaten Verkäufen sind in der Regel steuerfrei (Ausnahmen z. B. bei Verkauf innerhalb eines Jahres nach Kauf über der Freigrenze) – im Zweifel prüfen.</p>`,
     after: hydrateThumbs,
   };
