@@ -1973,12 +1973,12 @@ function debtPlanCard() {
   const total = all.reduce((s, x) => s + (x.amount || 0), 0), rest = all.reduce((s, x) => s + debtRest(x), 0);
   if (!rest) return '';
   const extra = saleExtraPerMonth(), a = debtPlan(0), b = debtPlan(extra), rates = all.filter(x => debtRest(x)).reduce((s, x) => s + debtRate(x), 0);
-  const line = d => `<li><span class="grow"><b>${esc(d.x.person)}</b><small>${eur(debtRest(d.x))} offen${d.rate ? ` · ${eur(d.rate)}/Monat` : ' · keine feste Rate'}</small></span><span class="small">${d.end !== null ? '✅ ' + idxLabel(d.end) : '❔'}</span></li>`;
+  const line = d => `<li><span class="grow"><b>${esc(pName(d.x.person))}</b><small>${eur(debtRest(d.x))} offen${d.rate ? ` · ${eur(d.rate)}/Monat` : ' · keine feste Rate'}</small></span><span class="small">${d.end !== null ? '✅ ' + idxLabel(d.end) : '❔'}</span></li>`;
   return `<section class="card plan"><h2>🎯 Schuldenfrei-Plan</h2>
     <div class="split"><span>Abbezahlt</span><b>${eur(total - rest)} von ${eur(total)}</b></div><div class="prog"><i style="width:${Math.round((total - rest) / total * 100)}%"></i></div>
     <div class="grid2"><div><small>Nur mit Raten (${eur(rates)}/Monat)</small><b>${a.end !== null ? idxLabel(a.end) : 'offen'}</b></div><div><small>+ 40 % deiner Verkaufserlöse (≈ ${eur(extra)}/Monat)</small><b class="pos">${b.end !== null ? idxLabel(b.end) : 'offen'}</b></div></div>
     <ul class="list">${b.ds.sort((p, q) => (p.end ?? 9e9) - (q.end ?? 9e9)).map(line).join('')}</ul>
-    ${b.open.length ? `<p class="muted small">❔ = noch kein Ende planbar: bei ${b.open.map(d => esc(d.x.person)).join(', ')} fehlt eine Rate. Über ✏️ „Rate pro Monat“ eintragen.</p>` : ''}
+    ${b.open.length ? `<p class="muted small">❔ = noch kein Ende planbar: bei ${b.open.map(d => esc(pName(d.x.person))).join(', ')} fehlt eine Rate. Über ✏️ „Rate pro Monat“ eintragen.</p>` : ''}
     <p class="muted small">Verkaufs-Schätzung: Durchschnitt deiner Verkäufe der letzten 6 Monate (ohne Partner-Anteil) × 40 %, geht immer zuerst auf die kleinste Schuld.</p></section>`;
 }
 function vDebts(_, q) {
@@ -1989,8 +1989,8 @@ function vDebts(_, q) {
   const ich = list.filter(x => x.dir !== 'mir' && rest(x)), mir = list.filter(x => x.dir === 'mir' && rest(x)), done = list.filter(x => !rest(x));
   const sumIch = ich.reduce((s, x) => s + rest(x), 0) + auto.reduce((s, x) => s + x.c, 0), sumMir = mir.reduce((s, x) => s + rest(x), 0);
   // pro Person zusammengefasst
-  const per = {}; for (const x of ich) per[x.person] = (per[x.person] || 0) - rest(x); for (const x of mir) per[x.person] = (per[x.person] || 0) + rest(x); for (const x of auto) per[x.person] = (per[x.person] || 0) - x.c;
-  const card = x => { const r = rest(x), paid = (x.amount || 0) - r; return `<section class="card"><div class="split"><h2>${x.dir === 'mir' ? '⬅️' : '➡️'} ${esc(x.person)}</h2><span><a class="icon" href="#/schulden?edit=${x.id}">✏️</a><button class="icon" data-act="delDebt" data-id="${x.id}">🗑️</button></span></div>
+  const per = {}; for (const x of ich) per[pName(x.person)] = (per[pName(x.person)] || 0) - rest(x); for (const x of mir) per[pName(x.person)] = (per[pName(x.person)] || 0) + rest(x); for (const x of auto) per[x.person] = (per[x.person] || 0) - x.c;
+  const card = x => { const r = rest(x), paid = (x.amount || 0) - r; return `<section class="card"><div class="split"><h2>${x.dir === 'mir' ? '⬅️' : '➡️'} ${esc(pName(x.person))}</h2><span><a class="icon" href="#/schulden?edit=${x.id}">✏️</a><button class="icon" data-act="delDebt" data-id="${x.id}">🗑️</button></span></div>
     <div class="split"><b class="${x.dir === 'mir' ? 'pos' : 'neg'}">${eur(r)} offen</b><span class="muted">von ${eur(x.amount)}</span></div><div class="prog"><i style="width:${x.amount ? Math.round(paid / x.amount * 100) : 0}%"></i></div>
     <small class="muted">${x.dir === 'mir' ? 'schuldet mir' : 'ich schulde'}${x.rate ? ` · Rate ${eur(x.rate)}/Monat${x.rateStart ? ' ab ' + fd(x.rateStart) : ''}` : ''} · seit ${fd(x.date)}${x.due ? ` · fällig ${fd(x.due)}` : ''}${x.note ? ' · ' + esc(x.note) : ''}${(x.pays || []).length ? ` · ${x.pays.length} Zahlung(en): ${x.pays.map(p => fd(p.d).slice(0, 6) + ' ' + eur(p.c)).join(', ')}` : ''}</small>
     ${r ? `<form class="row" data-debtpay="${x.id}"><input name="amt" inputmode="decimal" placeholder="Zahlung (€)" style="flex:1"><button class="btn small primary">${x.dir === 'mir' ? 'Erhalten' : 'Bezahlt'}</button></form>` : ''}</section>`; };
