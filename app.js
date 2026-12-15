@@ -419,7 +419,7 @@ async function mailFoldersSync(quiet) {
   for (const r of rules) {
     r.folderId = await ensurePath(r.path);
     let token = '', ids = [];
-    do { const res = await Store.B.gm(`messages?maxResults=100&q=${encodeURIComponent(r.q)}${token ? '&pageToken=' + token : ''}`); ids.push(...(res.messages || []).map(m => m.id)); token = res.nextPageToken; } while (token && ids.length < 1000);
+    do { const res = await Store.B.gm(`messages?maxResults=100&q=${encodeURIComponent(r.q + (r.after ? ' after:' + addDays(r.after, -1).replace(/-/g, '/') : ''))}${token ? '&pageToken=' + token : ''}`); ids.push(...(res.messages || []).map(m => m.id)); token = res.nextPageToken; } while (token && ids.length < 1000);
     for (const id of ids.reverse()) {
       const key = r.id + ':' + id; if (saved[key]) continue;
       const msg = await Store.B.gm(`messages/${id}?format=full`);
@@ -450,8 +450,10 @@ async function claimVideosSync(c) {
   if (!c.videoFolder || !Store.B.xConnected() || !Store.B.connected()) return { n: 0 };
   const fid = await ensurePath(c.videoFolder), done = { ...metaGet('videosLinked', {}) };
   if (c.videoFolderId !== fid) { c = Store.save('claims', { ...c, videoFolderId: fid, folderId: await ensurePath(c.videoFolder.slice(0, -1)) }); }
-  const q = `mimeType contains 'video/' and trashed=false and not '${fid}' in parents`;
-  const vids = (await Store.B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,createdTime)&pageSize=200')).files || [];
+  // nur Videos ab dem Schadensdatum, nicht die schon aus E-Mails abgelegten Kopien
+  const own = new Set(metaGet('mailFolders', []).map(r => r.folderId).filter(Boolean).concat(fid));
+  const q = `mimeType contains 'video/' and trashed=false and createdTime > '${c.videosFrom || c.date || '2026-01-01'}T00:00:00'`;
+  const vids = ((await Store.B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,createdTime,parents)&pageSize=200')).files || []).filter(v => !(v.parents || []).some(p => own.has(p)));
   let n = 0;
   for (const v of vids) {
     if (done[v.id]) continue;
