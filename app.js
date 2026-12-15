@@ -447,8 +447,9 @@ async function mailFoldersSync(quiet) {
 }
 // Videos aus Google Drive als Verknüpfung in den Schaden-Ordner legen
 async function claimVideosSync(c) {
-  if (!c.videoFolder || !Store.B.xConnected()) return 0;
+  if (!c.videoFolder || !Store.B.xConnected() || !Store.B.connected()) return { n: 0 };
   const fid = await ensurePath(c.videoFolder), done = { ...metaGet('videosLinked', {}) };
+  if (c.videoFolderId !== fid) { c = Store.save('claims', { ...c, videoFolderId: fid, folderId: await ensurePath(c.videoFolder.slice(0, -1)) }); }
   const q = `mimeType contains 'video/' and trashed=false and not '${fid}' in parents`;
   const vids = (await Store.B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,createdTime)&pageSize=200')).files || [];
   let n = 0;
