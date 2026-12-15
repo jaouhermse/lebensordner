@@ -2143,6 +2143,9 @@ function taxTipsCard(y) {
 /* ---------- Schulden: wem schulde ich was, wer schuldet mir ---------- */
 /* ---------- Schuldenfrei-Plan ---------- */
 const debtRest = x => Math.max(0, (x.amount || 0) - (x.pays || []).reduce((s, p) => s + p.c, 0));
+// Rate aus Feld oder aus der Notiz („100 € monatlich“), Start = erste Rate oder Fälligkeit
+const debtRate = x => x.rate || Math.round(parseFloat(((x.note || '').match(/(\d+(?:[.,]\d{1,2})?)\s?€\s?(monatlich|pro monat|\/\s?monat)/i) || [])[1]?.replace(',', '.') || 0) * 100) || 0;
+const debtStart = x => x.rateStart || (debtRate(x) && x.due) || '';
 const monthIdx = d => { const [y, m] = d.split('-').map(Number); return y * 12 + m - 1; };
 const idxLabel = i => `${monthName(`${Math.floor(i / 12)}-${pad(i % 12 + 1)}`)}`;
 // durchschnittlicher Verkaufserlös pro Monat (letzte 6 Monate) × Anteil für Schulden
@@ -2153,7 +2156,7 @@ function saleExtraPerMonth(pct = 40) {
 }
 function debtPlan(extra) {
   const now = monthIdx(today());
-  const ds = metaGet('debts', []).filter(x => x.dir !== 'mir' && debtRest(x)).map(x => ({ x, rest: debtRest(x), rate: x.rate || 0, start: x.rateStart ? Math.max(now, monthIdx(x.rateStart)) : now, end: null }));
+  const ds = metaGet('debts', []).filter(x => x.dir !== 'mir' && debtRest(x)).map(x => ({ x, rest: debtRest(x), rate: debtRate(x), start: debtStart(x) ? Math.max(now, monthIdx(debtStart(x))) : now, end: null }));
   for (let m = now; m < now + 240 && ds.some(d => d.rest > 0); m++) {
     for (const d of ds) if (d.rest > 0 && d.rate && m >= d.start) { d.rest -= Math.min(d.rate, d.rest); if (!d.rest) d.end = m; }
     let e = extra;   // Schneeball: Extra-Geld auf die kleinste offene Schuld
@@ -2166,8 +2169,8 @@ function debtPlanCard() {
   const all = metaGet('debts', []).filter(x => x.dir !== 'mir');
   const total = all.reduce((s, x) => s + (x.amount || 0), 0), rest = all.reduce((s, x) => s + debtRest(x), 0);
   if (!rest) return '';
-  const extra = saleExtraPerMonth(), a = debtPlan(0), b = debtPlan(extra), rates = all.filter(x => debtRest(x)).reduce((s, x) => s + (x.rate || 0), 0);
-  const line = d => `<li><span class="grow"><b>${esc(d.x.person)}</b><small>${eur(debtRest(d.x))} offen${d.x.rate ? ` · ${eur(d.x.rate)}/Monat` : ' · keine feste Rate'}</small></span><span class="small">${d.end !== null ? '✅ ' + idxLabel(d.end) : '❔'}</span></li>`;
+  const extra = saleExtraPerMonth(), a = debtPlan(0), b = debtPlan(extra), rates = all.filter(x => debtRest(x)).reduce((s, x) => s + debtRate(x), 0);
+  const line = d => `<li><span class="grow"><b>${esc(d.x.person)}</b><small>${eur(debtRest(d.x))} offen${d.rate ? ` · ${eur(d.rate)}/Monat` : ' · keine feste Rate'}</small></span><span class="small">${d.end !== null ? '✅ ' + idxLabel(d.end) : '❔'}</span></li>`;
   return `<section class="card plan"><h2>🎯 Schuldenfrei-Plan</h2>
     <div class="split"><span>Abbezahlt</span><b>${eur(total - rest)} von ${eur(total)}</b></div><div class="prog"><i style="width:${Math.round((total - rest) / total * 100)}%"></i></div>
     <div class="grid2"><div><small>Nur mit Raten (${eur(rates)}/Monat)</small><b>${a.end !== null ? idxLabel(a.end) : 'offen'}</b></div><div><small>+ 40 % aus Verkäufen (≈ ${eur(extra)}/Monat)</small><b class="pos">${b.end !== null ? idxLabel(b.end) : 'offen'}</b></div></div>
