@@ -508,7 +508,9 @@ const Store = {
         want[id] = h;
         if (done[id] !== h) { await this.B.evPut(calId, id, body); done[id] = h; }
       }
-      for (const id of Object.keys(done)) if (id !== '_cal' && !want[id]) { await this.B.evDel(calId, id); delete done[id]; }
+      for (const id of Object.keys(done)) if (id !== '_cal' && !want[id] && !id.startsWith('x')) { await this.B.evDel(calId, id); delete done[id]; }
+      // Erledigtes auch löschen, wenn der Termin auf einem anderen Gerät angelegt wurde
+      for (const uid of events.remove || []) { const id = await hexId(uid); if (!want[id] && !done['x' + id]) { await this.B.evDel(calId, id); done['x' + id] = 1; delete done[id]; } }
       await idb.set('calSynced', done);
       this.calStatus = 'ok';
     } catch (e) { this.calStatus = e.needAuth ? 'nicht verbunden' : 'Fehler: ' + e.message; }

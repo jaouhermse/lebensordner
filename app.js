@@ -5,7 +5,7 @@ let S = null;            // aktuelle Daten (Store.state)
 let lastHash = null;
 
 /* ---------- Konstanten ---------- */
-const CONTRACT_CATS = { versicherung: 'Versicherung', vertrag: 'Vertrag / Abo', bank: 'Bank / Kredit', wohnen: 'Wohnen', sonstiges: 'Sonstiges' };
+const CONTRACT_CATS = { versicherung: 'Versicherung', vertrag: 'Vertrag / Abo', bank: 'Bank / Kredit', wohnen: 'Wohnen', haushalt: 'Haushalt', sonstiges: 'Sonstiges' };
 // Vertragsart: [Bezeichnung, Gruppe, Steuer-Kategorie, Geld-Kategorie]
 const CONTRACT_TYPES = {
   haftpflicht: ['Privathaftpflicht', 'versicherung', 'vorsorge', 'Versicherungen'],
@@ -31,6 +31,7 @@ const CONTRACT_TYPES = {
   kita: ['Kita / Schule', 'vertrag', 'kinderbetreuung', 'Kita & Schule'],
   bank: ['Bank / Konto', 'bank', 'wk_sonst', 'Gebühren & Bank'],
   kredit: ['Kredit / Leasing', 'bank', null, 'Kredit & Raten'],
+  haushalt: ['Haushalt (Ratenkauf Geräte, Reinigung …)', 'haushalt', null, 'Haushalt & Möbel'],
   sonstiges: ['Sonstiger Vertrag', 'sonstiges', null, 'Sonstiges'],
 };
 const PERSONS = { ich: '👤 Ich (Jo)', frau: '👩 Ehefrau', yanis: '🧒 Yanis', familie: '👨‍👩‍👦 Familie' };
@@ -56,7 +57,7 @@ const TAX_CATS = {
 };
 const TABS = [
   ['home', '🏠', 'Übersicht'], ['vertraege', '🛡️', 'Verträge'],
-  ['geld', '💶', 'Geld'], ['sparen', '🐷', 'Sparen'], ['schulden', '🤝', 'Schulden'], ['verkauf', '🏷️', 'Verkauf'], ['steuer', '🧾', 'Steuer'],
+  ['geld', '💶', 'Geld'], ['steuer', '🧾', 'Steuer'],
 ];
 
 /* ---------- Hilfen ---------- */
@@ -75,12 +76,12 @@ function addMonths(s, n) {
   return ds(t);
 }
 function nextNotice(c) {
-  if (!c.renewalDate) return null;
+  if (!c.renewalDate || ended(c)) return null;
   let r = c.renewalDate; const t = today();
   for (let i = 0; i < 200; i++) { const d = addMonths(r, -(c.noticeMonths || 0)); if (d >= t) return d; r = addMonths(r, 12); }
   return null;
 }
-const monthly = c => Math.round((c.premiumCents || 0) / (INTERVALS[c.interval]?.[1] || 1));
+const monthly = c => ended(c) ? 0 : Math.round((c.premiumCents || 0) / (INTERVALS[c.interval]?.[1] || 1));
 function parseEuro(v) {
   let s = String(v ?? '').trim().replace(/[€\s]/g, '');
   if (!s) return 0;
@@ -180,6 +181,7 @@ const SPECS = {
     { k: 'interval', label: 'Zahlweise', t: 'select', o: v => opts(INTERVALS, v || 'monatlich') },
     { k: 'renewalDate', label: 'Ablauf / Verlängerung am', t: 'date' },
     { k: 'noticeMonths', label: 'Kündigungsfrist (Monate vorher)', t: 'number' },
+    { k: 'endDate', label: 'Gekündigt / endet am (dann nicht mehr bei laufenden Verträgen)', t: 'date' },
     { k: 'phone', label: 'Telefon', im: 'tel' },
     { k: 'email', label: 'E-Mail', im: 'email' },
     { k: 'notes', label: 'Notizen', t: 'area' },
@@ -306,62 +308,21 @@ function vHome() {
   for (const c of S.contracts) { const n = nextNotice(c); if (n && n <= addDays(t, 60) && !(c.noticeDone || '').startsWith(n)) due.push([n, `Kündigungsfrist: ${c.name}`, `#/vertrag/${c.id}`, 'contracts', c.id]); }
   for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp && c.followUp <= addDays(t, 14)) due.push([c.followUp, `Schaden nachfragen: ${c.title}`, `#/schaden-edit/${c.id}`, 'claims', c.id]);
   due.sort((a, b) => a[0].localeCompare(b[0]));
-  const open = S.claims.filter(c => c.status !== 'erledigt');
-  const ym = t.slice(0, 7);
-  const month = real(S.money.filter(m => (m.date || '').startsWith(ym)));
-  const yr = real(S.money.filter(m => (m.date || '').startsWith(ym.slice(0, 4))));
-  const yIn = yr.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), yOut = yr.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
-  const last6 = Array.from({ length: 6 }, (_, i) => { const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)) - 6 + i, 1); const p = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; const r = real(S.money.filter(m => (m.date || '').startsWith(p))); return [p, r.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), r.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0)]; });
-  const mx6 = Math.max(1, ...last6.map(x => Math.max(x[1], x[2])));
-  const cats = {}; for (const m of month) if (m.amountCents < 0) cats[m.category] = (cats[m.category] || 0) - m.amountCents;
-  const top3 = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const open = S.claims.filter(c => c.status !== 'erledigt'), act = activeContracts();
   const hour = new Date().getHours();
-  const inc = month.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0);
-  const out = month.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
-  const fix = S.contracts.reduce((s, c) => s + monthly(c), 0);
-  const y = new Date().getFullYear();
-  const tax = S.tax.filter(x => x.year === y);
   return {
     title: hour < 11 ? 'Guten Morgen, Jo' : hour < 18 ? 'Hallo Jo' : 'Guten Abend, Jo', actions: `<a class="icon" href="#/einstellungen" aria-label="Einstellungen">⚙️</a>`,
-    body: `<section class="hero"><small>Gewinn ${y} (ohne Umbuchungen)</small><div class="big">${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}</div>
-      <div class="row3"><div><small>Einnahmen</small><b>${eur(yIn)}</b></div><div><small>Ausgaben</small><b>${eur(yOut)}</b></div><div><small>${esc(monthName(ym).split(' ')[0])}</small><b>${inc - out >= 0 ? '+' : ''}${eur(inc - out)}</b></div></div></section>
-    <nav class="tiles">
-      ${tile('#/vertraege', '🛡️', 'Verträge', `${S.contracts.length} · ${eur(fix)}/Mon.`)}
+    body: `<nav class="tiles">
+      ${tile('#/vertraege', '🛡️', 'Verträge', `${act.length} · ${eur(act.reduce((s, c) => s + monthly(c), 0))}/Mon.`)}
       ${tile('#/vertraege', '🚨', 'Schäden', open.length ? `${open.length} offen` : 'keine offenen')}
       ${tile('#/frist-edit/neu', '📅', 'Termin', 'in Kalender')}
-      ${tile('#/geld', '💶', 'Geld', `${inc - out >= 0 ? '+' : ''}${eur(inc - out)}`)}
-      ${tile('#/steuer', '🧾', `Steuer ${y}`, `${tax.length} Einträge`)}
-      ${tile(`#/geld?p=j&m=${y}-01`, '📈', `Gewinn ${y}`, `${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}`)}
-      ${tile('#/person/yanis', '👦', 'Yanis', 'Kita, Arzt, Dokumente')}
-      ${tile('#/auto', '🚗', 'Auto', (() => { const n = metaGet('auto', {}).tuev; return n ? 'TÜV ' + fd(n) : 'TÜV, Reifen, Tanken'; })())}
-      ${tile('#/ausweise', '🪪', 'Ausweise', (() => { const l = metaGet('idDocs', []).filter(d => d.until).sort((a, b) => a.until.localeCompare(b.until)); return l.length ? 'nächster: ' + fd(l[0].until) : 'Ablaufdaten'; })())}
     </nav>
-    ${autoCard()}
-    ${weekCard()}
-    ${budgetCard(ym, month)}
-    ${(() => { const ab = findAbos().filter(x => x.active); if (!ab.length) return ''; const y = ab.reduce((s, x) => s + x.monthly * 12, 0); return `<a class="card linkcard" href="#/abos">🔁 <b>${ab.length} regelmäßige Zahlungen</b> · ca. ${eur(y)} im Jahr ›</a>`; })()}
-    ${(() => { const c = elsterChecks(new Date().getFullYear()); const done = c.filter(x => x.ok).length; return `<a class="card linkcard" href="#/steuer?j=${new Date().getFullYear()}">🧾 Steuer ${new Date().getFullYear()}: ${done} von ${c.length} erledigt <span class="prog"><i style="width:${Math.round(done / c.length * 100)}%"></i></span></a>`; })()}
-    <section class="card"><div class="split"><h2>Letzte 6 Monate</h2><a class="small muted" href="#/geld?p=j&m=${y}-01">Jahr ›</a></div>
-      <div class="trend">${last6.map(([p, a, b]) => `<a href="#/geld?p=m&m=${p}" title="${eur(a)} / ${eur(b)}"><span class="bars"><i class="in" style="height:${Math.round(a / mx6 * 100)}%"></i><i class="out" style="height:${Math.round(b / mx6 * 100)}%"></i></span><small>${'JFMAMJJASOND'[Number(p.slice(5)) - 1]}</small></a>`).join('')}</div></section>
-    ${top3.length ? `<section class="card"><h2>Größte Ausgaben ${esc(monthName(ym))}</h2>${top3.map(([c, v]) => `<a class="bar out" href="#/geld?p=m&m=${ym}&f=aus&k=${encodeURIComponent(c)}"><div class="split"><span>${esc(c)}</span><span>${eur(v)}</span></div><i style="width:${Math.max(2, Math.round(v / top3[0][1] * 100))}%"></i></a>`).join('')}</section>` : ''}
     <section class="card"><div class="split"><h2>Bald fällig</h2><a class="small muted" href="#/fristen">alle Termine ›</a></div>
       ${due.length ? `<ul class="list due">${due.map(([d, txt, h, col, id]) => `<li><button class="check" data-act="dueDone" data-col="${col}" data-id="${id}" data-date="${d}" aria-label="Erledigt" title="Erledigt">☐</button><a href="${h}"><span class="date ${d < t ? 'late' : ''}">${fd(d)}</span><span><b>${esc(txt)}</b><small>${relDay(d)}</small></span></a></li>`).join('')}</ul>` : '<p class="muted">Nichts in den nächsten 30 Tagen. 👍</p>'}
     </section>
     <section class="card"><h2>Offene Schäden</h2>
       ${open.length ? `<ul class="list">${open.map(claimRow).join('')}</ul>` : '<p class="muted">Keine offenen Schäden.</p>'}
-    </section>
-    <section class="card grid2">
-      <a href="#/geld"><small>Einnahmen ${esc(monthName(ym))}</small><b class="pos">${eur(inc)}</b></a>
-      <a href="#/geld"><small>Ausgaben ${esc(monthName(ym))}</small><b class="neg">${eur(out)}</b></a>
-      <a href="#/vertraege"><small>Feste Kosten (Verträge)</small><b>${eur(fix)} / Monat</b></a>
-      <a href="#/steuer"><small>Steuer ${y}</small><b>${tax.length} Belege · ${eur(tax.reduce((s, x) => s + x.amountCents, 0))}</b></a>
-    </section>
-    <div class="row quick">
-      <a class="btn" href="#/gmail-belege?j=${y}">📧 Rechnungen aus Gmail</a>
-      <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Steuerbeleg</a>
-      <a class="btn" href="#/geld-edit/neu">➕ Ausgabe</a>
-      <a class="btn" href="#/frist-edit/neu">📅 Termin</a>
-    </div>`,
+    </section>`,
   };
 }
 const tile = (href, icon, label, sub) => `<a class="tile" href="${href}"><span>${icon}</span><b>${esc(label)}</b><small>${esc(sub)}</small></a>`;
@@ -376,17 +337,21 @@ function monthName(ym) {
   return new Date(y, m - 1, 1).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
 }
 
+// laufend = nicht gekündigt/beendet (Feld „Endet am“ in der Vergangenheit oder „(gekündigt)“/„(beendet)“ im Namen)
+const ended = c => (c.endDate && c.endDate < today()) || /\((gekündigt|beendet)\)/i.test(c.name || '');
+const activeContracts = () => S.contracts.filter(c => !ended(c));
 function vContracts() {
-  const groups = {};
-  for (const c of S.contracts) (groups[PERSONS[c.person] ? c.person : 'familie'] ||= []).push(c);
+  const groups = {}, act = activeContracts(), old = S.contracts.filter(ended);
+  for (const c of act) (groups[PERSONS[c.person] ? c.person : 'familie'] ||= []).push(c);
   const open = S.claims.filter(c => c.status !== 'erledigt');
   const done = S.claims.filter(c => c.status === 'erledigt');
   return {
     title: 'Verträge & Schäden', fab: '#/vertrag-edit/neu',
     body: `
-    <section class="card"><div class="split"><span>Feste Kosten</span><b>${eur(S.contracts.reduce((s, c) => s + monthly(c), 0))} / Monat</b></div></section>
+    <section class="card"><div class="split"><span>Feste Kosten (${act.length} laufende Verträge)</span><b>${eur(act.reduce((s, c) => s + monthly(c), 0))} / Monat</b></div></section>
     ${Object.keys(PERSONS).filter(k => groups[k]).map(k => `<section class="card"><div class="split"><h2>${PERSONS[k]}</h2><small>${eur(groups[k].reduce((s, c) => s + monthly(c), 0))} / Monat</small></div><ul class="list">${groups[k].sort((a, b) => typeLabel(a).localeCompare(typeLabel(b))).map(c => `
       <li><a href="#/vertrag/${c.id}"><span><b>${esc(c.name)}</b><small>${esc(typeLabel(c))}${c.company ? ' · ' + esc(c.company) : ''}${c.policyNumber ? ' · ' + esc(c.policyNumber) : ''}</small></span><span class="amt">${c.premiumCents ? eur(c.premiumCents) + '<small>' + INTERVALS[c.interval]?.[0] + '</small>' : ''}</span></a></li>`).join('')}</ul></section>`).join('')}
+    ${old.length ? `<details class="card"><summary>Gekündigt / beendet (${old.length})</summary><ul class="list">${old.map(c => `<li><a href="#/vertrag/${c.id}"><span><b>${esc(c.name)}</b><small>${esc(typeLabel(c))}${c.endDate ? ' · endete ' + fd(c.endDate) : ''}</small></span></a></li>`).join('')}</ul></details>` : ''}
     ${S.contracts.length ? '' : '<section class="card"><p class="muted">Noch keine Verträge. Tippe auf ＋, um deine erste Versicherung einzutragen.</p></section>'}
     <section class="card"><div class="split"><h2>Schäden</h2><a class="btn small" href="#/schaden-edit/neu">＋ Schaden</a></div>
       ${open.length ? `<ul class="list">${open.map(claimRow).join('')}</ul>` : '<p class="muted">Keine offenen Schäden.</p>'}
@@ -462,6 +427,17 @@ const acctOf = m => m.acct || 'Bargeld';
 const isXfer = m => !!m.xfer || /^Umbuchung/.test(m.category || '');
 const real = rows => rows.filter(x => !isXfer(x));
 const BANKS = ['PSD Bank', 'C24 Smartkonto', 'PayPal', 'Sparkasse', 'Volksbank', 'ING', 'DKB', 'comdirect', 'N26', 'Commerzbank', 'Deutsche Bank', 'Postbank', 'Consorsbank'];
+const geldNav = on => `<div class="chips subnav">${[['geld', '💶 Buchungen'], ['sparen', '🐷 Sparen'], ['schulden', '🤝 Schulden'], ['verkauf', '🏷️ Verkauf']].map(([k, l]) => `<a class="chip ${k === on ? 'on' : ''}" href="#/${k}">${l}</a>`).join('')}</div>`;
+function geldHero() {
+  const y = new Date().getFullYear(), ym = today().slice(0, 7);
+  const yr = real(S.money.filter(m => (m.date || '').startsWith(String(y)))), mo = real(S.money.filter(m => (m.date || '').startsWith(ym)));
+  const yIn = yr.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), yOut = yr.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
+  const mN = mo.reduce((s, m) => s + m.amountCents, 0);
+  const ab = findAbos().filter(x => x.active);
+  return `<a class="hero" href="#/geld?p=j&m=${y}-01" style="display:block;text-decoration:none"><small>Gewinn ${y} (ohne Umbuchungen)</small><div class="big">${yIn - yOut >= 0 ? '+' : ''}${eur(yIn - yOut)}</div>
+      <div class="row3"><div><small>Einnahmen</small><b>${eur(yIn)}</b></div><div><small>Ausgaben</small><b>${eur(yOut)}</b></div><div><small>${esc(monthName(ym).split(' ')[0])}</small><b>${mN >= 0 ? '+' : ''}${eur(mN)}</b></div></div></a>
+    ${ab.length ? `<a class="card linkcard" href="#/abos">🔁 <b>${ab.length} regelmäßige Zahlungen</b> · ca. ${eur(ab.reduce((s, x) => s + x.monthly * 12, 0))} im Jahr ›</a>` : ''}`;
+}
 function vMoney(_, q) {
   const per = q.get('p') || 'm';                        // m = Monat, j = Jahr
   const ym = q.get('m') || today().slice(0, 7);
@@ -506,7 +482,7 @@ function vMoney(_, q) {
   const title = per === 'j' ? `Jahr ${y}` : monthName(ym);
   return {
     title: 'Geld', fab: `#/geld-edit/neu?m=${ym}`,
-    body: `<div class="chips">${chip({ p: 'm', k: '' }, 'Monat', per === 'm')}${chip({ p: 'j', k: '' }, 'Jahr', per === 'j')}</div>
+    body: `${geldNav('geld')}${geldHero()}<div class="chips">${chip({ p: 'm', k: '' }, 'Monat', per === 'm')}${chip({ p: 'j', k: '' }, 'Jahr', per === 'j')}</div>
     <div class="monthnav"><a class="btn small" href="${link({ m: shift(-1) })}">‹</a><b>${esc(title)}${acc ? ' · ' + esc(acc) : ''}</b><a class="btn small" href="${link({ m: shift(1) })}">›</a></div>
     <section class="card grid3"><div><small>Einnahmen (+)</small><b class="pos">${eur(inc)}</b></div><div><small>Ausgaben (−)</small><b class="neg">${eur(out)}</b></div><div><small>${per === 'j' ? 'Gewinn ' + y : 'Übrig'}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${inc - out > 0 ? '+' : ''}${eur(inc - out)}</b></div></section>
     ${nX ? `<p class="muted pad small">🔁 ${nX} Umbuchungen zwischen deinen eigenen Konten (z. B. an „Jaouher Mselmi“, Pocket, PayPal ↔ Bank) zählen nicht als Einnahme oder Ausgabe. <a href="${link({ f: 'um', k: '' })}">ansehen</a></p>` : ''}
@@ -905,7 +881,8 @@ function vSettings() {
   const st = { ok: '✅ Mit Google Drive synchronisiert', syncing: '🔄 Synchronisiere …', auth: '⚠️ Nicht verbunden', error: '⚠️ Fehler beim Synchronisieren', offline: '⚠️ Nicht verbunden' }[Store.status];
   return {
     title: 'Einstellungen', back: '#/home',
-    body: `<a class="card linkcard" href="#/dokumente">📁 Alle Dokumente ansehen ›</a>
+    body: `<section class="card"><h2>Weitere Bereiche</h2><nav class="tiles">${tile('#/person/yanis', '👦', 'Yanis', 'Kita, Arzt')}${tile('#/auto', '🚗', 'Auto', 'TÜV, Reifen')}${tile('#/ausweise', '🪪', 'Ausweise', 'Ablaufdaten')}</nav></section>
+    <a class="card linkcard" href="#/dokumente">📁 Alle Dokumente ansehen ›</a>
     <section class="card"><h2>Speicher</h2>
       ${Store.demo ? '<p class="warn">Demo-Modus: Daten liegen nur in diesem Browser. Für Google Drive die Client-ID in config.js eintragen (siehe Anleitung).</p>' : `<p>${st}</p><p class="muted small">Deine Daten liegen in Google Drive im Ordner „Mein Leben“ – verschlüsselt. Google kann sie nicht lesen. Tägliche Sicherungen: Unterordner „Sicherungen“ (30 Tage).</p>`}
       <div class="row"><button class="btn" data-act="gconnect">🔄 Jetzt synchronisieren</button></div></section>
@@ -942,7 +919,7 @@ const VIEWS = {
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
   steuer: vTax, 'steuer-edit': vTaxEdit, import: vImport, regeln: vRules, 'import-text': vImportText, 'steuer-import': vTaxImport, dokumente: vDocs, einstellungen: vSettings, abos: vAbos, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, sortieren: vSort, bon: vReceipt, elster: vElster, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
 };
-const TAB_OF = { vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', sortieren: 'geld', bon: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'verkauf', 'gmail-belege': 'steuer', person: 'home', auto: 'home', ausweise: 'home' };
+const TAB_OF = { sparen: 'geld', schulden: 'geld', verkauf: 'geld', vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', import: 'geld', regeln: 'geld', 'import-text': 'geld', 'steuer-edit': 'steuer', 'steuer-import': 'steuer', einstellungen: 'home', abos: 'geld', sortieren: 'geld', bon: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'geld', 'gmail-belege': 'steuer', person: 'home', auto: 'home', ausweise: 'home' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -1058,9 +1035,11 @@ async function exportTax(year) {
 function calendarEvents() {
   const ev = [];
   for (const d of S.deadlines) if (!d.done && d.due) ev.push({ uid: `frist-${d.id}`, date: d.due, title: d.title, desc: d.notes, alarmDays: d.remindDays || 0 });
-  for (const c of S.contracts) { const n = nextNotice(c); if (n) ev.push({ uid: `kuendigung-${c.id}`, date: n, title: `Kündigungsfrist: ${c.name}`, desc: `${typeLabel(c)} · ${c.company} ${c.policyNumber}`.trim(), alarmDays: 14 }); }
+  for (const c of S.contracts) { const n = nextNotice(c); if (n && !(c.noticeDone || '').startsWith(n)) ev.push({ uid: `kuendigung-${c.id}`, date: n, title: `Kündigungsfrist: ${c.name}`, desc: `${typeLabel(c)} · ${c.company} ${c.policyNumber}`.trim(), alarmDays: 14 }); }
   for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp) ev.push({ uid: `schaden-${c.id}`, date: c.followUp, title: `Schaden nachfragen: ${c.title}`, desc: c.claimNumber ? `Schadennummer ${c.claimNumber}` : '', alarmDays: 0 });
   for (const d of metaGet('idDocs', [])) if (d.until) { const r = addDays(d.until, -90); ev.push({ uid: `ausweis-${d.id}`, date: r < today() ? d.until : r, title: `🪪 ${d.type} (${d.person}) läuft ab am ${fd(d.until)}`, desc: 'Rechtzeitig neu beantragen (Termin im Bürgerbüro).', alarmDays: 7 }); }
+  // erledigte Termine auch aus dem Kalender löschen (egal auf welchem Gerät sie angelegt wurden)
+  ev.remove = [...S.deadlines.filter(d => d.done).map(d => `frist-${d.id}`), ...S.claims.filter(c => c.status === 'erledigt').map(c => `schaden-${c.id}`), ...S.contracts.filter(c => ended(c) || c.noticeDone).map(c => `kuendigung-${c.id}`)];
   // Monatliche Erinnerung: Kontoauszüge hochladen (nächste 12 Monate, jeweils am 3.)
   const d0 = new Date(); for (let i = 1; i <= 12; i++) { const d = new Date(d0.getFullYear(), d0.getMonth() + i, 3); const ym = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; ev.push({ uid: `auszug-${ym}`, date: `${ym}-03`, title: '📥 Kontoauszüge hochladen (Mein Leben)', desc: 'PSD Bank, C24, PayPal, Commerzbank – CSV oder PDF des Vormonats in „Mein Leben → Geld → Kontoauszug“ hochladen.', alarmDays: 0 }); }
   return ev;
@@ -1777,7 +1756,7 @@ function vSparen(_, q) {
     <button class="btn primary" type="submit">Speichern</button></form></details>`;
   return {
     title: 'Sparen',
-    body: `<section class="card grid3"><div><small>Gespart gesamt</small><b class="pos">${eur(total)}</b></div><div><small>Übrig ${y}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div><div><small>Sparquote</small><b>${rate} %</b></div></section>
+    body: `${geldNav('sparen')}<section class="card grid3"><div><small>Gespart gesamt</small><b class="pos">${eur(total)}</b></div><div><small>Übrig ${y}</small><b class="${inc - out < 0 ? 'neg' : 'pos'}">${eur(inc - out)}</b></div><div><small>Sparquote</small><b>${rate} %</b></div></section>
     <p class="muted pad small">Sparquote = was von deinen Einnahmen ${y} übrig bleibt (ohne Umbuchungen). Im Schnitt ${eur(Math.round((inc - out) / months))} pro Monat.${pocket.length ? ` C24-Pockets ${y}: ${pocketNet >= 0 ? '+' : ''}${eur(pocketNet)} netto in ${pocket.length} Umbuchungen.` : ''}</p>
     ${(() => { const ks = [...new Set(goals.map(g => g.konto || 'Ohne Konto'))]; return ks.length > 1 || (ks[0] && ks[0] !== 'Ohne Konto') ? `<section class="card"><h2>Konten</h2><ul class="list">${ks.map(k => { const gs = goals.filter(g => (g.konto || 'Ohne Konto') === k); const s = gs.reduce((a, g) => a + (g.saved || 0), 0), t = gs.reduce((a, g) => a + (g.target || 0), 0); return `<li><span class="grow"><b>🏦 ${esc(k)}</b><small>${gs.length} Ziel${gs.length > 1 ? 'e' : ''}: ${esc(gs.map(g => g.name).join(', '))}</small><span class="prog"><i style="width:${t ? Math.min(100, Math.round(s / t * 100)) : 0}%"></i></span></span><span class="amt pos">${eur(s)}<small class="inl"> / ${eur(t)}</small></span></li>`; }).join('')}</ul></section>` : ''; })()}
     ${goals.map(goalCard).join('')}
@@ -1844,7 +1823,7 @@ function vSales(_, q) {
   const plats = x => [x.pVinted && 'Vinted', x.pEbay && 'eBay', x.pKa && 'Kleinanzeigen'].filter(Boolean).join(' · ');
   return {
     title: 'Verkaufen', fab: '#/verkauf-edit/neu',
-    body: `<section class="card grid3"><div><small>Im Verkauf</small><b>${online.length}</b></div><div><small>Wert (Angebot)</small><b>${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))}</b></div><div><small>Verkauft</small><b class="pos">${eur(sold.reduce((s, x) => s + (x.soldCents || 0), 0))}</b></div></section>
+    body: `${geldNav('verkauf')}<section class="card grid3"><div><small>Im Verkauf</small><b>${online.length}</b></div><div><small>Wert (Angebot)</small><b>${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))}</b></div><div><small>Verkauft</small><b class="pos">${eur(sold.reduce((s, x) => s + (x.soldCents || 0), 0))}</b></div></section>
     <div class="row quick"><label class="btn primary">📸 Screenshot einer Anzeige lesen<input class="vh" type="file" accept="image/*" multiple data-saleshot></label></div>
     ${partnerCard(all)}
     ${(() => { const s = all.filter(x => x.status === 'verkauft'); const withBuy = s.filter(x => x.buyCents); const g = s.reduce((t, x) => t + saleProfit(x), 0); const lager = all.filter(x => x.status === 'lager'); return `<section class="card grid3"><div><small>Gewinn (nach Einkauf & Anteilen)</small><b class="${g < 0 ? 'neg' : 'pos'}">${eur(g)}</b></div><div><small>Einkauf erfasst</small><b>${withBuy.length}/${s.length}</b></div><div><small>📦 Im Lager</small><b>${lager.length} · ${eur(lager.reduce((t, x) => t + (x.buyCents || 0), 0))}</b></div></section>`; })()}
@@ -2193,7 +2172,7 @@ function vDebts(_, q) {
     ${r ? `<form class="row" data-debtpay="${x.id}"><input name="amt" inputmode="decimal" placeholder="Zahlung (€)" style="flex:1"><button class="btn small primary">${x.dir === 'mir' ? 'Erhalten' : 'Bezahlt'}</button></form>` : ''}</section>`; };
   return {
     title: 'Schulden',
-    body: `<section class="card grid2"><div><small>Ich schulde</small><b class="neg">${eur(sumIch)}</b></div><div><small>Mir schuldet man</small><b class="pos">${eur(sumMir)}</b></div></section>
+    body: `${geldNav('schulden')}<section class="card grid2"><div><small>Ich schulde</small><b class="neg">${eur(sumIch)}</b></div><div><small>Mir schuldet man</small><b class="pos">${eur(sumMir)}</b></div></section>
     ${debtPlanCard()}
     ${Object.keys(per).length ? `<section class="card"><h2>Pro Person</h2><ul class="list">${Object.entries(per).sort((a, b) => a[1] - b[1]).map(([p, c]) => `<li><span class="grow"><b>${esc(p)}</b><small>${c < 0 ? 'du schuldest' : c > 0 ? 'schuldet dir' : 'ausgeglichen'}</small></span><span class="amt ${c < 0 ? 'neg' : 'pos'}">${eur(Math.abs(c))}</span></li>`).join('')}</ul></section>` : ''}
     ${auto.length ? `<section class="card"><h2>🏷️ Aus Verkäufen (50 %)</h2><ul class="list">${auto.map(x => `<li><span class="grow"><b>${esc(x.person)}</b><small>Anteil verkaufter Geräte, noch nicht bezahlt</small></span><span class="amt neg">${eur(x.c)}</span></li>`).join('')}</ul><a class="small" href="#/verkauf">→ unter Verkauf als bezahlt markieren</a></section>` : ''}
