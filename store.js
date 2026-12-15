@@ -1,6 +1,6 @@
+'use strict';
 /* fetch mit Zeitlimit: ein hängender Netz-Request soll keinen Abgleich blockieren */
 function tfetch(url, opt = {}, ms = 120000) { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return fetch(url, { ...opt, signal: c.signal }).finally(() => clearTimeout(t)); }
-'use strict';
 /*
  * Mein Leben – Datenhaltung
  * - Verschlüsselung im Browser (WebCrypto): Passwort -> PBKDF2 -> Schlüssel, der den Datenschlüssel (AES-256-GCM) schützt
