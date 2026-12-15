@@ -556,9 +556,9 @@ function buildDraft(st, fileName, parsed, acct = '') {
 /* ---------- Automatik: Kontoauszüge aus Drive-Ordner + Gmail-Rechnungen ---------- */
 async function driveFolderImport(quiet) {
   const B = Store.B;
-  const fq = "name='Kontoauszüge' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+  const fq = `name='Kontoauszüge' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${Store.ids.root}' in parents`;
   let folders = (await B.ro('files?q=' + encodeURIComponent(fq) + '&fields=files(id,name)&pageSize=10')).files || [];
-  if (!folders.length && B.connected()) { await B.folder('Kontoauszüge'); folders = (await B.ro('files?q=' + encodeURIComponent(fq) + '&fields=files(id,name)')).files || []; }
+  if (!folders.length && B.connected()) { await B.folder('Kontoauszüge', Store.ids.root); folders = (await B.ro('files?q=' + encodeURIComponent(fq) + '&fields=files(id,name)')).files || []; }
   const done = metaGet('driveImported', {}), log = [];
   for (const f of folders) {
     const q = `'${f.id}' in parents and trashed=false`;
@@ -576,9 +576,9 @@ async function driveFolderImport(quiet) {
     }
   }
   // Ordner „Steuerbelege“: Rechnungen/Quittungen (PDF oder Foto) → automatisch in Steuer
-  const bq = "name='Steuerbelege' and mimeType='application/vnd.google-apps.folder' and trashed=false";
+  const bq = `name='Steuerbelege' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${Store.ids.root}' in parents`;
   let bfolders = (await B.ro('files?q=' + encodeURIComponent(bq) + '&fields=files(id,name)&pageSize=10')).files || [];
-  if (!bfolders.length && B.connected()) { await B.folder('Steuerbelege'); bfolders = (await B.ro('files?q=' + encodeURIComponent(bq) + '&fields=files(id,name)')).files || []; }
+  if (!bfolders.length && B.connected()) { await B.folder('Steuerbelege', Store.ids.root); bfolders = (await B.ro('files?q=' + encodeURIComponent(bq) + '&fields=files(id,name)')).files || []; }
   for (const f of bfolders) {
     const q = `'${f.id}' in parents and trashed=false`;
     const files = ((await B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,mimeType)&orderBy=name&pageSize=200')).files || []).filter(x => /\.(pdf|jpe?g|png|heic|webp)$/i.test(x.name) && !done[x.id]);
@@ -605,7 +605,7 @@ async function importTaxFile(name, mime, buf) {
   const m = p.amountCents ? S.money.filter(x => x.amountCents === -Math.abs(p.amountCents) && (!p.date || Math.abs(new Date(x.date) - new Date(p.date)) <= 10 * 864e5)).sort((a, b) => (b.taxId ? 1 : 0) - (a.taxId ? 1 : 0))[0] : null;
   let t = m?.taxId ? byId('tax', m.taxId) : null;
   if (!t && m) [t] = linkTax([[m, p.category || 'sonstiges']]);
-  if (!t) t = Store.save('tax', { year, category: p.category || 'sonstiges', title: p.title || name.replace(/\.[^.]+$/, ''), amountCents: Math.abs(p.amountCents || 0), date: p.date || '', notes: 'Aus Drive-Ordner „Steuerbelege“' });
+  if (!t) t = Store.save('tax', { year, category: p.category || 'sonstiges', title: p.title || name.replace(/\.[^.]+$/, ''), amountCents: Math.abs(p.amountCents || 0), date: p.date || '', notes: 'Aus Drive-Ordner „Mein Leben/Steuerbelege“' });
   await Store.addDoc(await blob.arrayBuffer(), name, blob.type || 'application/octet-stream', { taxId: t.id, moneyId: m?.id || '' });
   S = Store.state;
   return { name, beleg: true, tax: t.title, cat: p.category, amount: p.amountCents, matched: !!m };
@@ -795,7 +795,7 @@ function vTax(_, q) {
     ${taxTipsCard(y)}
     <div class="row quick"><a class="btn primary" href="#/elster?j=${y}">🧭 ELSTER-Ausfüllhilfe</a></div>
     ${items.length ? `<div class="row quick"><button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button></div>` : ''}
-    <p class="muted pad small">Neue Belege kommen von selbst: Fotos/PDFs in den Drive-Ordner „Steuerbelege“ legen, Rechnungen aus Gmail werden täglich gesucht und eingeordnet.${(() => { const g = metaGet('gmailNew', null); return g && g.n ? ` <a href="#/gmail-belege?j=${y}">📧 ${g.n} unklare Rechnung(en) selbst zuordnen ›</a>` : ''; })()}</p>
+    <p class="muted pad small">Neue Belege kommen von selbst: Fotos/PDFs in den Drive-Ordner „Mein Leben/Steuerbelege“ legen, Rechnungen aus Gmail werden täglich gesucht und eingeordnet.${(() => { const g = metaGet('gmailNew', null); return g && g.n ? ` <a href="#/gmail-belege?j=${y}">📧 ${g.n} unklare Rechnung(en) selbst zuordnen ›</a>` : ''; })()}</p>
     ${(() => { const sg = taxSuggestions(y); return sg.length ? `<section class="card"><div class="split"><h2>Vorschläge aus Kontoauszügen (${sg.length})</h2><button class="btn small" data-act="taxAcceptAll" data-year="${y}">Alle übernehmen</button></div>
       <ul class="list">${sg.slice(0, 50).map(([m, t]) => `<li><span class="grow"><b>${esc(m.name || m.note || m.category)}</b><small>${fd(m.date)} · ${esc(TAX_CATS[t][0])}</small></span><span class="amt neg">${eur(m.amountCents)}</span>
         <button class="icon" data-act="taxAccept" data-id="${m.id}" data-cat="${t}" aria-label="Übernehmen">＋</button><button class="icon" data-act="taxSkip" data-id="${m.id}" aria-label="Ignorieren">✕</button></li>`).join('')}</ul></section>` : ''; })()}
@@ -942,7 +942,7 @@ function vSettings() {
       <p class="muted">Termine, Fristen, Kündigungsfristen und Schaden-Nachfragen stehen automatisch im Kalender <b>„Mein Leben“</b> in deinem Google Kalender – mit Erinnerung. Auf dem iPhone: Einstellungen → Kalender → Accounts → Google hinzufügen, dann erscheint er auch dort.</p>
       <p class="small">${Store.demo ? 'Im Demo-Modus nicht verfügbar.' : Store.calStatus === 'ok' ? '✅ Kalender ist abgeglichen' : Store.calStatus ? '⚠️ ' + esc(Store.calStatus) : 'Wird beim nächsten Abgleich eingerichtet.'}</p>
       <div class="row"><button class="btn primary" data-act="calSync">📅 Jetzt abgleichen</button><button class="btn small" data-act="exportIcs">Kalenderdatei (.ics)</button></div></section>
-    <section class="card"><h2>⚡ Automatik</h2><p class="small">Läuft von selbst beim Öffnen: neue Kontoauszüge aus dem Drive-Ordner <b>„Kontoauszüge“</b> und Rechnungen/Fotos aus <b>„Steuerbelege“</b> einlesen, alle 4 Wochen neue Rechnungen in Gmail suchen.</p>
+    <section class="card"><h2>⚡ Automatik</h2><p class="small">Läuft von selbst beim Öffnen: neue Kontoauszüge aus dem Drive-Ordner <b>„Mein Leben/Kontoauszüge“</b> und Rechnungen/Fotos aus <b>„Mein Leben/Steuerbelege“</b> einlesen, alle 4 Wochen neue Rechnungen in Gmail suchen.</p>
       <p class="muted small">${metaGet('driveLast', null) ? `Zuletzt: ${fd(metaGet('driveLast', {}).date)} · ${Object.keys(metaGet('driveImported', {})).length} Dateien eingelesen` : 'Noch nie gelaufen.'}</p>
       <label class="small"><input type="checkbox" data-autotoggle ${localStorage.getItem('lo_auto') !== '0' ? 'checked' : ''}> automatisch prüfen</label>
       <div class="row"><button class="btn primary" data-act="autoRun">⚡ Jetzt prüfen</button></div></section>
@@ -1806,7 +1806,7 @@ async function gmailImport(quiet) {
   if (!quiet) document.querySelectorAll('[data-gmtax]').forEach(s => { const r = gmailDraft.rows[s.dataset.gmtax]; if (s.value.startsWith('new:')) { r.taxId = ''; r.cat = s.value.slice(4); } else r.taxId = s.value; });
   const sel = gmailDraft.rows.filter(r => r.sel && !r.done); if (!sel.length) return toast('Nichts ausgewählt', true);
   const y = gmailDraft.year; let folder = null;
-  if (Store.B?.token && !Store.demo) { try { const f = await Store.B.folder(`Steuer ${y}`); folder = await Store.B.folder('Belege', f); } catch { folder = null; } }
+  if (Store.B?.token && !Store.demo) { try { const f = await Store.B.folder(`Steuer ${y}`, Store.ids.root); folder = await Store.B.folder('Belege', f); } catch { folder = null; } }
   let n = 0;
   for (const r of sel) {
     ++n; if (!quiet) toast(`Lade ${n}/${sel.length}: ${r.file}`);
