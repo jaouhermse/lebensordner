@@ -413,7 +413,9 @@ const driveLink = id => `https://drive.google.com/drive/folders/${id}`;
 async function ensurePath(parts) { let p = Store.ids.root; for (const n of parts) p = await Store.B.folder(n, p); return p; }
 const b64u = d => Uint8Array.from(atob(d.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const safeFile = s => (s || '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
-async function mailFoldersSync(quiet) {
+let mailBusy = null;
+function mailFoldersSync(quiet) { if (!mailBusy) mailBusy = mailFoldersSyncRun(quiet).finally(() => { mailBusy = null; }); return mailBusy; }   // nie zweimal gleichzeitig (sonst doppelte Dateien)
+async function mailFoldersSyncRun(quiet) {
   const rules = metaGet('mailFolders', []); if (!rules.length || !Store.B.connected()) return 0;
   const saved = { ...metaGet('mailSaved', {}) }; let n = 0;
   for (const r of rules) {
