@@ -81,7 +81,7 @@ function nextNotice(c) {
   for (let i = 0; i < 200; i++) { const d = addMonths(r, -(c.noticeMonths || 0)); if (d >= t) return d; r = addMonths(r, 12); }
   return null;
 }
-const monthly = c => ended(c) ? 0 : Math.round((c.premiumCents || 0) / (INTERVALS[c.interval]?.[1] || 1));
+const monthly = c => ended(c) || c.notCost ? 0 : Math.round((c.premiumCents || 0) / (INTERVALS[c.interval]?.[1] || 1));
 function parseEuro(v) {
   let s = String(v ?? '').trim().replace(/[€\s]/g, '');
   if (!s) return 0;
@@ -181,6 +181,7 @@ const SPECS = {
     { k: 'interval', label: 'Zahlweise', t: 'select', o: v => opts(INTERVALS, v || 'monatlich') },
     { k: 'renewalDate', label: 'Ablauf / Verlängerung am', t: 'date' },
     { k: 'noticeMonths', label: 'Kündigungsfrist (Monate vorher)', t: 'number' },
+    { k: 'notCost', label: 'Zählt nicht zu festen Kosten (z. B. Gehalt, vom Lohn abgezogen, Umbuchung)', t: 'check' },
     { k: 'endDate', label: 'Gekündigt / endet am (dann nicht mehr bei laufenden Verträgen)', t: 'date' },
     { k: 'phone', label: 'Telefon', im: 'tel' },
     { k: 'email', label: 'E-Mail', im: 'email' },
