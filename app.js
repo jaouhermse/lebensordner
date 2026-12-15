@@ -869,6 +869,7 @@ function vTax(_, q) {
       ${Object.keys(sums).length ? Object.entries(sums).map(([f, s]) => `<div class="split"><span>${esc(f)}</span><span><b>${eur(s)}</b> <button class="btn small" data-act="taxPdf" data-year="${y}" data-form="${esc(f)}" title="Alle Belege dieser Anlage als eine PDF">📄 PDF</button></span></div>`).join('') + `<div class="split total"><span>Gesamt</span><span><b>${eur(total)}</b> <button class="btn small" data-act="taxPdf" data-year="${y}" data-form="" title="Alles als eine PDF">📄 PDF</button></span></div>` : '<p class="muted">Noch keine Belege für dieses Jahr.</p>'}
       ${missing ? `<p class="warn">⚠️ ${missing} Eintrag/Einträge ohne Beleg-Datei.</p>` : ''}
     </section>
+    ${taxCalcCard(y)}
     ${(() => { const c = elsterChecks(y), d = c.filter(x => x.ok).length; return `<details class="card"><summary>☑️ Checkliste ELSTER ${y}: <b>${d}/${c.length}</b> erledigt</summary>${elsterCard(y)}</details>`; })()}
     ${taxTipsCard(y)}
     <div class="row quick"><a class="btn primary" href="#/elster?j=${y}">🧭 ELSTER-Ausfüllhilfe</a></div>
@@ -885,6 +886,15 @@ function vTax(_, q) {
     }).join('')}</ul>` : '<p class="muted">Fotografiere Rechnungen und Bescheinigungen direkt, wenn du sie bekommst – dann ist im nächsten Jahr alles fertig.</p>'}</section>
     <p class="muted pad small">📂 Deine Kontoauszüge liegen jetzt unter <a href="#/geld?p=j&m=${y}-01">Geld</a> beim jeweiligen Konto – sie kommen automatisch mit ins ZIP für ELSTER.</p>`,
   };
+}
+/* Steuerberechnung (z. B. vom Lohnsteuerhilfeverein) – Daten liegen verschlüsselt in meta 'taxCalc' */
+function taxCalcCard(y) {
+  const c = metaGet('taxCalc', []).find(x => x.year === y); if (!c) return '';
+  const pos = c.refundCents >= 0;
+  return `<section class="card"><h2>🧾 Steuerberechnung ${y}${c.from ? ' · ' + esc(c.from) : ''}</h2>
+    <div class="split total"><span>${pos ? 'Erstattung' : 'Nachzahlung'} (voraussichtlich)</span><span class="amt ${pos ? 'pos' : 'neg'}"><b>${eur(Math.abs(c.refundCents))}</b></span></div>
+    ${(c.lines || []).map(([l, v]) => `<div class="split"><span>${esc(l)}</span><span>${typeof v === 'number' ? eur(v) : esc(v)}</span></div>`).join('')}
+    <p class="muted small">Stand ${fd(c.date)} · unverbindlich, maßgeblich ist der Bescheid vom Finanzamt.${c.fileId ? ` <a href="https://drive.google.com/file/d/${c.fileId}/view" target="_blank" rel="noopener">📄 PDF öffnen</a>` : ''}</p></section>`;
 }
 /* ---------- Belege aus Kontoauszügen ausschneiden ---------- */
 const stmtCache = new Map();
