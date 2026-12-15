@@ -224,14 +224,12 @@ const SPECS = {
     { k: 'pKa', label: 'Kleinanzeigen', t: 'check' },
     { k: 'specs', label: 'Technische Daten', t: 'area' },
     { k: 'desc', label: 'Beschreibung / Zubehör / Mängel', t: 'area' },
-    { k: 'partner', label: '50 % gehören an …', t: 'select', o: v => ['', ...salePartners()].map(p => `<option value="${esc(p)}" ${p === (v || '') ? 'selected' : ''}>${p ? esc(p) + ' (50 %)' : 'niemand – gehört mir allein'}</option>`).join('') },
-    { k: 'partnerPaid', label: 'Anteil an Partner schon bezahlt', t: 'check' },
+    { k: 'partner', label: 'Partner (bekommt 40 % vom Verkaufspreis)', t: 'select', o: v => ['', ...salePartners()].map(p => `<option value="${esc(p)}" ${p === (v || '') ? 'selected' : ''}>${p ? esc(pName(p)) + ' – 40 %' : 'niemand – gehört mir allein'}</option>`).join('') },
+    { k: 'partnerPaid', label: '40 % an Partner schon bezahlt', t: 'check' },
     { k: 'soldCents', label: 'Verkauft für (€)', t: 'money' },
     { k: 'soldDate', label: 'Verkauft am', t: 'date' },
     { k: 'cash', label: 'Bar bezahlt (wird unter Geld → Bargeld gebucht)', t: 'check' },
     { k: 'buyer', label: 'Käufer / Plattform' },
-    { k: 'debtId', label: 'Bei Verkauf: Anteil geht an Schuld', t: 'select', o: v => ['', ...metaGet('debts', []).filter(d => d.dir !== 'mir')].map(d => `<option value="${d ? esc(d.id) : ''}" ${(d ? d.id : '') === (v || '') ? 'selected' : ''}>${d ? esc(d.person) : '– keine –'}</option>`).join('') },
-    { k: 'debtPct', label: '… so viel % vom ganzen Verkaufspreis', t: 'number' },
   ],
   tax: () => [
     { k: 'title', label: 'Bezeichnung', req: true, ph: 'z. B. Laptop für die Arbeit' },
@@ -1251,7 +1249,6 @@ document.addEventListener('submit', async e => {
     const old = id ? byId(col, id) : null;
     const saved = Store.save(col, id ? { ...old, ...item, id } : item);
     if (col === 'sales' && saved.status === 'verkauft' && !saved.soldCents && saved.priceCents) { saved.soldCents = saved.priceCents; saved.soldDate ||= today(); Store.save('sales', saved); }
-    if (col === 'sales') { saleDebtSync(saved); if (saved.debtId) localStorage.setItem('lo_saledebt', saved.debtId); }
     if (col === 'sales' && saved.status === 'verkauft' && saved.cash && saved.soldCents && !saved.moneyId) {
       const m = Store.save('money', { date: saved.soldDate || today(), amountCents: saved.soldCents, category: 'Verkauf', note: saved.title.slice(0, 80), name: saved.buyer || 'Barverkauf', purpose: saved.title, acct: 'Bargeld', src: 'bar' });
       Store.save('sales', { ...saved, moneyId: m.id }); toast('Barverkauf unter Geld → Bargeld gebucht');
@@ -1412,9 +1409,9 @@ document.addEventListener('click', async e => {
       b.disabled = true; try { await taxPdf(Number(b.dataset.year), b.dataset.form); } catch (err) { toast('PDF: ' + err.message, true); } b.disabled = false;
     }
     else if (a === 'partnerPay') {
-      const p = b.dataset.p; if (!confirm(`Alles an ${p} als bezahlt markieren?`)) return;
+      const p = b.dataset.p; if (!confirm(`Alles an ${pName(p)} als bezahlt markieren?`)) return;
       for (const x of Store.state.sales) if (x.partner === p && x.status === 'verkauft' && !x.partnerPaid) Store.save('sales', { ...x, partnerPaid: true });
-      S = Store.state; toast(`${p}: bezahlt ✅`); route();
+      S = Store.state; toast(`${pName(p)}: bezahlt ✅`); route();
     }
     else if (a === 'gmConnect') {
       try { await Store.B.gmailConnect(true); toast('Gmail verbunden'); await gmailSearch(); } catch (err) { toast(err.message, true); }
@@ -1473,7 +1470,6 @@ document.addEventListener('click', async e => {
       await Store.removeDoc(b.dataset.id); toast('Gelöscht'); reload();
     } else if (a === 'delItem') {
       if (!confirm('Wirklich löschen?')) return;
-      if (b.dataset.col === 'sales') saleDebtSync({ id: b.dataset.id });
       Store.remove(b.dataset.col, b.dataset.id); toast('Gelöscht');
       S = Store.state; go(b.dataset.col === 'claims' ? '#/vertraege' : b.dataset.back);
     } else if (a === 'logout') {
@@ -1648,7 +1644,12 @@ function vSparen(_, q) {
 const SALE_KINDS = { laptop: '💻 Laptop', pc: '🖥️ PC', monitor: '🖵 Monitor', handy: '📱 Handy / Tablet', netzwerk: '📡 Netzwerk / Router', drucker: '🖨️ Drucker', zubehoer: '🔌 Zubehör / Kabel', komponente: '🧩 Komponente (RAM, SSD …)', konsole: '🎮 Konsole', sonstiges: '📦 Sonstiges' };
 const SALE_COND = { neu: 'Neu / OVP', wieneu: 'Wie neu', sehrgut: 'Sehr gut', gut: 'Gut', ok: 'In Ordnung', defekt: 'Defekt / Bastler' };
 const SALE_STATUS = { lager: '📦 Lager (noch nicht inseriert)', entwurf: '📝 Entwurf', online: '🟢 Online', reserviert: '🟡 Reserviert', verkauft: '✅ Verkauft' };
-const saleProfit = x => (x.soldCents || 0) - (x.buyCents || 0) - (x.partner ? Math.round((x.soldCents || 0) / 2) : 0);
+// Partner: OZK = Oguz, BBB = Benny, JB = Julian – bekommen 40 % vom ganzen Verkaufspreis (steht dann unter Schulden)
+const PARTNER_NAMES = { OZK: 'Oguz', BBB: 'Benny', JB: 'Julian' };
+const pName = p => PARTNER_NAMES[p] ? `${PARTNER_NAMES[p]} (${p})` : p;
+const PARTNER_PCT = 40;
+const partnerShare = x => x.partner ? Math.round((x.soldCents || x.priceCents || 0) * PARTNER_PCT / 100) : 0;
+const saleProfit = x => (x.soldCents || 0) - (x.buyCents || 0) - partnerShare(x);
 const saleQ = x => encodeURIComponent((x.title || '').split(',')[0].trim());
 // Eckdaten aus Titel/Specs erkennen (für Text und Hashtags)
 function saleFacts(x) {
@@ -1705,26 +1706,14 @@ function vSales(_, q) {
     body: `${geldNav('verkauf')}
     <div class="row quick"><label class="btn primary">📸 Screenshot einer Anzeige lesen<input class="vh" type="file" accept="image/*" multiple data-saleshot></label></div>
     <div class="chips">${[['aktiv', `Im Verkauf (${online.length} · ${eur(online.reduce((s, x) => s + (x.priceCents || 0), 0))})`], ['verkauft', `Verkauft (${sold.length} · ${eur(sold.reduce((s, x) => s + (x.soldCents || x.priceCents || 0), 0))})`]].map(([k, l]) => `<a class="chip ${f === k ? 'on' : ''}" href="#/verkauf?f=${k}">${l}</a>`).join('')}</div>
-    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.debtId ? ` · ${x.debtPct ?? 40} % → ${esc(metaGet('debts', []).find(d => d.id === x.debtId)?.person || 'Schuld')}${saleDebtCents(x) ? ' (' + eur(saleDebtCents(x)) + ')' : ''}` : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || x.priceCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
+    <section class="card">${list.length ? `<ul class="list sales">${list.map(x => `<li><a href="#/verkauf-edit/${x.id}">${thumb(x)}<span class="grow"><b>${esc(x.title)}</b><small>${esc(SALE_STATUS[x.status] || '')} · ${esc(SALE_COND[x.condition] || '')}${plats(x) ? ' · ' + esc(plats(x)) : ''}${x.partner ? ` · 40 % → ${esc(pName(x.partner))}${x.status === 'verkauft' ? ' (' + eur(partnerShare(x)) + (x.partnerPaid ? ' ✓' : '') + ')' : ''}` : ''}</small></span><span class="amt">${x.status === 'verkauft' ? eur(x.soldCents || x.priceCents || 0) + (x.buyCents ? `<small class="inl ${saleProfit(x) < 0 ? 'neg' : 'pos'}">${saleProfit(x) >= 0 ? '+' : ''}${eur(saleProfit(x))}</small>` : '') : x.priceCents ? eur(x.priceCents) : 'VB'}</span></a></li>`).join('')}</ul>` : '<p class="muted">Noch nichts. Tippe auf ＋, mach Fotos und trag einen Preis ein.</p>'}</section>
     <p class="muted pad small">Tipp: Bei „Preis prüfen“ siehst du, wofür gleiche Geräte bei eBay wirklich verkauft wurden. Einnahmen aus gelegentlichen privaten Verkäufen sind in der Regel steuerfrei (Ausnahmen z. B. bei Verkauf innerhalb eines Jahres nach Kauf über der Freigrenze) – im Zweifel prüfen.</p>`,
     after: hydrateThumbs,
   };
 }
 // Verkauft → X % (Standard 40 %) vom ganzen Verkaufspreis als Zahlung auf die gewählte Schuld buchen
-const saleDebtCents = x => x.status === 'verkauft' && x.debtId && x.soldCents ? Math.round(x.soldCents * (x.debtPct ?? 40) / 100) : 0;
-function saleDebtSync(x) {
-  const want = saleDebtCents(x);
-  let changed = false;
-  const list = metaGet('debts', []).map(d => {
-    const keep = (d.pays || []).filter(p => p.sale !== x.id);
-    if (keep.length !== (d.pays || []).length) changed = true;
-    if (want && d.id === x.debtId) { changed = true; return { ...d, pays: [...keep, { d: x.soldDate || today(), c: want, sale: x.id, note: (x.title || '').slice(0, 40) }] }; }
-    return { ...d, pays: keep };
-  });
-  if (changed) { Store.save('meta', { id: 'debts', value: list }); if (want) toast(`${eur(want)} (${x.debtPct ?? 40} %) als Tilgung gebucht`); }
-}
 function vSaleEdit(id) {
-  const x = id === 'neu' ? { status: 'entwurf', condition: 'gut', kind: 'laptop', pKa: true, pEbay: true, debtId: localStorage.getItem('lo_saledebt') || '', debtPct: 40 } : byId('sales', id);
+  const x = id === 'neu' ? { status: 'entwurf', condition: 'gut', kind: 'laptop', pKa: true, pEbay: true } : byId('sales', id);
   if (!x) return notFound();
   const tools = x.id ? `<section class="card"><h2>Preis prüfen</h2><div class="row wrap">
       <a class="btn small" target="_blank" rel="noopener" href="https://www.ebay.de/sch/i.html?_nkw=${saleQ(x)}&LH_Sold=1&LH_Complete=1">eBay: verkaufte Preise</a>
@@ -1832,20 +1821,6 @@ async function gmailImport(quiet) {
 
 /* Partner-Anteile & Screenshot-Erkennung */
 const salePartners = () => metaGet('salePartners', ['OZK', 'BBB', 'JB']);
-function partnerCard(all) {
-  const ps = salePartners(); if (!ps.length) return '';
-  const rows = ps.map(p => {
-    const mine = all.filter(x => x.partner === p);
-    const owe = mine.filter(x => x.status === 'verkauft' && !x.partnerPaid).reduce((s, x) => s + Math.round((x.soldCents || 0) / 2), 0);
-    const paid = mine.filter(x => x.status === 'verkauft' && x.partnerPaid).reduce((s, x) => s + Math.round((x.soldCents || 0) / 2), 0);
-    const open = mine.filter(x => x.status !== 'verkauft').reduce((s, x) => s + Math.round((x.priceCents || 0) / 2), 0);
-    return { p, owe, paid, open, n: mine.length };
-  }).filter(r => r.n);
-  if (!rows.length) return '';
-  const tot = rows.reduce((s, r) => s + r.owe, 0);
-  return `<section class="card"><div class="split"><h2>Anteile (50 %)</h2><b class="${tot ? 'neg' : 'pos'}">${tot ? 'du schuldest ' + eur(tot) : 'alles bezahlt'}</b></div>
-    <ul class="list">${rows.map(r => `<li><span class="grow"><b>${esc(r.p)}</b><small>${r.n} Geräte · schon bezahlt ${eur(r.paid)}${r.open ? ` · noch im Verkauf: ca. ${eur(r.open)}` : ''}</small></span><span class="amt ${r.owe ? 'neg' : 'pos'}">${eur(r.owe)}</span>${r.owe ? `<button class="btn small" data-act="partnerPay" data-p="${esc(r.p)}">bezahlt</button>` : ''}</li>`).join('')}</ul></section>`;
-}
 function parseListing(text) {
   const t = text.replace(/\r/g, '');
   const low = t.toLowerCase();
@@ -1980,7 +1955,7 @@ const idxLabel = i => `${monthName(`${Math.floor(i / 12)}-${pad(i % 12 + 1)}`)}`
 function saleExtraPerMonth(pct = 40) {
   const from = monthIdx(today()) - 6;
   const sold = S.sales.filter(x => x.status === 'verkauft' && x.soldDate && monthIdx(x.soldDate) >= from && monthIdx(x.soldDate) < monthIdx(today()));
-  return Math.round(sold.reduce((s, x) => s + (x.soldCents || 0) - (x.partner ? Math.round((x.soldCents || 0) / 2) : 0), 0) / 6 * pct / 100);
+  return Math.round(sold.reduce((s, x) => s + (x.soldCents || 0) - partnerShare(x), 0) / 6 * pct / 100);
 }
 function debtPlan(extra) {
   const now = monthIdx(today());
@@ -2001,7 +1976,7 @@ function debtPlanCard() {
   const line = d => `<li><span class="grow"><b>${esc(d.x.person)}</b><small>${eur(debtRest(d.x))} offen${d.rate ? ` · ${eur(d.rate)}/Monat` : ' · keine feste Rate'}</small></span><span class="small">${d.end !== null ? '✅ ' + idxLabel(d.end) : '❔'}</span></li>`;
   return `<section class="card plan"><h2>🎯 Schuldenfrei-Plan</h2>
     <div class="split"><span>Abbezahlt</span><b>${eur(total - rest)} von ${eur(total)}</b></div><div class="prog"><i style="width:${Math.round((total - rest) / total * 100)}%"></i></div>
-    <div class="grid2"><div><small>Nur mit Raten (${eur(rates)}/Monat)</small><b>${a.end !== null ? idxLabel(a.end) : 'offen'}</b></div><div><small>+ 40 % aus Verkäufen (≈ ${eur(extra)}/Monat)</small><b class="pos">${b.end !== null ? idxLabel(b.end) : 'offen'}</b></div></div>
+    <div class="grid2"><div><small>Nur mit Raten (${eur(rates)}/Monat)</small><b>${a.end !== null ? idxLabel(a.end) : 'offen'}</b></div><div><small>+ 40 % deiner Verkaufserlöse (≈ ${eur(extra)}/Monat)</small><b class="pos">${b.end !== null ? idxLabel(b.end) : 'offen'}</b></div></div>
     <ul class="list">${b.ds.sort((p, q) => (p.end ?? 9e9) - (q.end ?? 9e9)).map(line).join('')}</ul>
     ${b.open.length ? `<p class="muted small">❔ = noch kein Ende planbar: bei ${b.open.map(d => esc(d.x.person)).join(', ')} fehlt eine Rate. Über ✏️ „Rate pro Monat“ eintragen.</p>` : ''}
     <p class="muted small">Verkaufs-Schätzung: Durchschnitt deiner Verkäufe der letzten 6 Monate (ohne Partner-Anteil) × 40 %, geht immer zuerst auf die kleinste Schuld.</p></section>`;
@@ -2009,8 +1984,8 @@ function debtPlanCard() {
 function vDebts(_, q) {
   const list = metaGet('debts', []), edit = q.get('edit'), e = edit ? list.find(x => x.id === edit) || {} : null;
   const rest = x => Math.max(0, (x.amount || 0) - (x.pays || []).reduce((s, p) => s + p.c, 0));
-  // automatisch: 50 %-Anteile aus Verkäufen
-  const auto = salePartners().map(p => ({ person: p, c: S.sales.filter(x => x.partner === p && x.status === 'verkauft' && !x.partnerPaid).reduce((s, x) => s + Math.round((x.soldCents || 0) / 2), 0) })).filter(x => x.c);
+  // automatisch: 40 %-Anteile der Partner aus Verkäufen
+  const auto = salePartners().map(p => { const r = S.sales.filter(x => x.partner === p && x.status === 'verkauft' && !x.partnerPaid); return { p, person: pName(p), n: r.length, c: r.reduce((s, x) => s + partnerShare(x), 0) }; }).filter(x => x.c);
   const ich = list.filter(x => x.dir !== 'mir' && rest(x)), mir = list.filter(x => x.dir === 'mir' && rest(x)), done = list.filter(x => !rest(x));
   const sumIch = ich.reduce((s, x) => s + rest(x), 0) + auto.reduce((s, x) => s + x.c, 0), sumMir = mir.reduce((s, x) => s + rest(x), 0);
   // pro Person zusammengefasst
@@ -2024,11 +1999,11 @@ function vDebts(_, q) {
     body: `${geldNav('schulden')}<section class="card grid2"><div><small>Ich schulde</small><b class="neg">${eur(sumIch)}</b></div><div><small>Mir schuldet man</small><b class="pos">${eur(sumMir)}</b></div></section>
     ${debtPlanCard()}
     ${Object.keys(per).length ? `<section class="card"><h2>Pro Person</h2><ul class="list">${Object.entries(per).sort((a, b) => a[1] - b[1]).map(([p, c]) => `<li><span class="grow"><b>${esc(p)}</b><small>${c < 0 ? 'du schuldest' : c > 0 ? 'schuldet dir' : 'ausgeglichen'}</small></span><span class="amt ${c < 0 ? 'neg' : 'pos'}">${eur(Math.abs(c))}</span></li>`).join('')}</ul></section>` : ''}
-    ${auto.length ? `<section class="card"><h2>🏷️ Aus Verkäufen (50 %)</h2><ul class="list">${auto.map(x => `<li><span class="grow"><b>${esc(x.person)}</b><small>Anteil verkaufter Geräte, noch nicht bezahlt</small></span><span class="amt neg">${eur(x.c)}</span></li>`).join('')}</ul><a class="small" href="#/verkauf">→ unter Verkauf als bezahlt markieren</a></section>` : ''}
+    ${auto.length ? `<section class="card"><h2>🏷️ Partner-Anteile aus Verkäufen (40 %)</h2><ul class="list">${auto.map(x => `<li><span class="grow"><b>${esc(x.person)}</b><small>40 % von ${x.n} verkauften Gerät(en), noch nicht bezahlt</small></span><span class="amt neg">${eur(x.c)}</span><button class="btn small" data-act="partnerPay" data-p="${esc(x.p)}">✓ bezahlt</button></li>`).join('')}</ul></section>` : ''}
     ${ich.map(card).join('')}${mir.map(card).join('')}
     <details class="card" ${e || !list.length ? 'open' : ''}><summary>${e?.id ? 'Bearbeiten' : '➕ Neue Schuld / Forderung'}</summary><form class="form" data-debt="${e?.id || ''}">
       <div class="seg"><label><input type="radio" name="dir" value="ich" ${e?.dir !== 'mir' ? 'checked' : ''}><span>➡️ Ich schulde</span></label><label><input type="radio" name="dir" value="mir" ${e?.dir === 'mir' ? 'checked' : ''}><span>⬅️ Schuldet mir</span></label></div>
-      <label class="field"><span>Person</span><input name="person" list="debtppl" value="${esc(e?.person || '')}" required><datalist id="debtppl">${[...new Set([...list.map(x => x.person), ...salePartners()])].map(p => `<option value="${esc(p)}">`).join('')}</datalist></label>
+      <label class="field"><span>Person</span><input name="person" list="debtppl" value="${esc(e?.person || '')}" required><datalist id="debtppl">${[...new Set([...list.map(x => x.person), ...salePartners().map(pName)])].map(p => `<option value="${esc(p)}">`).join('')}</datalist></label>
       <label class="field"><span>Betrag (€)</span><input name="amount" inputmode="decimal" value="${e?.amount ? (e.amount / 100).toFixed(2).replace('.', ',') : ''}" required></label>
       <label class="field"><span>Seit</span><input name="date" type="date" value="${esc(e?.date || today())}"></label>
       <label class="field"><span>Zurückzahlen bis (optional)</span><input name="due" type="date" value="${esc(e?.due || '')}"></label>
