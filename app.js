@@ -581,10 +581,10 @@ async function driveFolderImport(quiet) {
   if (!bfolders.length && B.connected()) { await B.folder('Steuerbelege', Store.ids.root); bfolders = (await B.ro('files?q=' + encodeURIComponent(bq) + '&fields=files(id,name)')).files || []; }
   for (const f of bfolders) {
     const q = `'${f.id}' in parents and trashed=false`;
-    const files = ((await B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,mimeType)&orderBy=name&pageSize=200')).files || []).filter(x => /\.(pdf|jpe?g|png|heic|webp)$/i.test(x.name) && !done[x.id]);
+    const files = ((await B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,mimeType,description)&orderBy=name&pageSize=200')).files || []).filter(x => /\.(pdf|jpe?g|png|heic|webp)$/i.test(x.name) && !done[x.id]);
     for (const x of files) {
       if (!quiet) toast(`Lese Beleg ${x.name} …`);
-      try { log.push(await importTaxFile(x.name, x.mimeType, (await B.ro(`files/${x.id}?alt=media`, true)).buffer)); }
+      try { log.push(await importTaxFile(x.name, x.mimeType, (await B.ro(`files/${x.id}?alt=media`, true)).buffer, x.description || '')); }
       catch (err) { log.push({ name: x.name, err: err.message }); }
       done[x.id] = today();
       Store.save('meta', { id: 'driveImported', value: { ...done } });
@@ -594,21 +594,27 @@ async function driveFolderImport(quiet) {
   return log;
 }
 // Ein Steuerbeleg: lesen, passende Buchung/Steuer-Eintrag finden, speichern
-async function importTaxFile(name, mime, buf) {
+// Notiz: Drive-„Beschreibung“ der Datei oder ein sprechender Dateiname (z. B. „Schreibtisch Büro.pdf“)
+const fileNote = (name, desc) => (desc || '').trim() || (/^(img|dsc|pxl|scan|photo|foto|bild|dokument|document|screenshot|whatsapp|signal|file|download|rechnung[_-]?\d|rg\d|\d)/i.test(name) ? '' : name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim());
+const NOTE_CATS = [[/arbeit|büro|buero|laptop|monitor|tastatur|maus|headset|schreibtisch|fachbuch|software/i, 'wk_arbeitsmittel'], [/kita|kindergarten|krippe|hort/i, 'kinderbetreuung'], [/arzt|apotheke|zahn|brille|physio|logop|medik|rezept/i, 'krankheit'], [/spende/i, 'spenden'], [/handwerker|reinigung|hausmeister|putz/i, 'haushalt'], [/fortbildung|kurs|seminar|schulung/i, 'wk_fortbildung'], [/versicherung/i, 'vorsorge'], [/internet|handy|telefon/i, 'wk_sonst']];
+async function importTaxFile(name, mime, buf, desc) {
+  const note = fileNote(name, desc);
   let blob = new Blob([buf], { type: mime || (/\.pdf$/i.test(name) ? 'application/pdf' : 'image/jpeg') });
   const fileLike = { name, type: blob.type, arrayBuffer: async () => buf.slice(0) };
   if (blob.type.startsWith('image/')) { try { blob = await shrink(new File([blob], name, { type: blob.type })); } catch { /* Original nehmen */ } }
   const text = await readReceiptText(fileLike, blob);
-  const p = parseReceipt(text, name, S.contracts);
+  const p = parseReceipt(text + (note ? '\n' + note : ''), name, S.contracts);
+  if (note) { const nc = NOTE_CATS.find(([re]) => re.test(note)); if (nc && (!p.category || p.category === 'sonstiges' || desc)) p.category = nc[1]; }
   const year = p.date ? Number(p.date.slice(0, 4)) : new Date().getFullYear();
   // Buchung mit gleichem Betrag ±10 Tage → deren Steuer-Eintrag nehmen bzw. anlegen
   const m = p.amountCents ? S.money.filter(x => x.amountCents === -Math.abs(p.amountCents) && (!p.date || Math.abs(new Date(x.date) - new Date(p.date)) <= 10 * 864e5)).sort((a, b) => (b.taxId ? 1 : 0) - (a.taxId ? 1 : 0))[0] : null;
   let t = m?.taxId ? byId('tax', m.taxId) : null;
   if (!t && m) [t] = linkTax([[m, p.category || 'sonstiges']]);
-  if (!t) t = Store.save('tax', { year, category: p.category || 'sonstiges', title: p.title || name.replace(/\.[^.]+$/, ''), amountCents: Math.abs(p.amountCents || 0), date: p.date || '', notes: 'Aus Drive-Ordner „Mein Leben/Steuerbelege“' });
+  if (!t) t = Store.save('tax', { imported: today(), year, category: p.category || 'sonstiges', title: note || p.title || name.replace(/\.[^.]+$/, ''), amountCents: Math.abs(p.amountCents || 0), date: p.date || '', notes: (note ? '📝 ' + note + '\n' : '') + 'Aus Drive-Ordner „Mein Leben/Steuerbelege“' });
+  else t = Store.save('tax', { ...t, imported: today(), ...(note && !(t.notes || '').includes(note) ? { notes: `📝 ${note}\n${t.notes || ''}` } : {}) });
   await Store.addDoc(await blob.arrayBuffer(), name, blob.type || 'application/octet-stream', { taxId: t.id, moneyId: m?.id || '' });
   S = Store.state;
-  return { name, beleg: true, tax: t.title, cat: p.category, amount: p.amountCents, matched: !!m };
+  return { name, note, beleg: true, tax: t.title, cat: p.category, amount: p.amountCents, matched: !!m };
 }
 const GMAIL_Q = 'has:attachment filename:pdf (rechnung OR beitragsrechnung OR invoice OR abrechnung OR bescheinigung OR quittung)';
 async function gmailMonthly() {
@@ -799,9 +805,11 @@ function vTax(_, q) {
     ${(() => { const sg = taxSuggestions(y); return sg.length ? `<section class="card"><div class="split"><h2>Vorschläge aus Kontoauszügen (${sg.length})</h2><button class="btn small" data-act="taxAcceptAll" data-year="${y}">Alle übernehmen</button></div>
       <ul class="list">${sg.slice(0, 50).map(([m, t]) => `<li><span class="grow"><b>${esc(m.name || m.note || m.category)}</b><small>${fd(m.date)} · ${esc(TAX_CATS[t][0])}</small></span><span class="amt neg">${eur(m.amountCents)}</span>
         <button class="icon" data-act="taxAccept" data-id="${m.id}" data-cat="${t}" aria-label="Übernehmen">＋</button><button class="icon" data-act="taxSkip" data-id="${m.id}" aria-label="Ignorieren">✕</button></li>`).join('')}</ul></section>` : ''; })()}
+    ${(() => { const nw = items.filter(t => t.imported && t.imported >= addDays(today(), -14)); return nw.length ? `<section class="card"><h2>🆕 Neu importiert (${nw.length})</h2><p class="muted small">Kurze Notiz dazuschreiben (z. B. „Monitor fürs Homeoffice“) – wird gespeichert, sobald du weitertippst.</p>
+      ${nw.map(t => `<div class="field"><span><a href="#/steuer-edit/${t.id}">${esc(t.title)}</a> · ${esc(TAX_CATS[t.category]?.[0] || t.category)} · ${eur(t.amountCents)}</span><input data-taxnote="${t.id}" placeholder="📝 Notiz …" value="${esc(/^📝 /.test(t.notes || '') ? t.notes.split('\n')[0].slice(2).trim() : '')}"></div>`).join('')}</section>` : ''; })()}
     <section class="card"><h2>Belege</h2>${items.length ? `<ul class="list">${items.map(t => {
       const n = S.docs.filter(d => d.taxId === t.id).length;
-      return `<li><a href="#/steuer-edit/${t.id}"><span><b>${esc(t.title)}</b><small>${esc(TAX_CATS[t.category]?.[0] || t.category)} · ${fd(t.date)} · ${n ? n + ' Datei' + (n > 1 ? 'en' : '') : t.noCut ? 'ohne Beleg ✅' : '<span class="late">kein Beleg</span>'}</small></span><span class="amt">${t.amountCents ? eur(t.amountCents) : ''}</span></a></li>`;
+      return `<li><a href="#/steuer-edit/${t.id}"><span><b>${esc(t.title)}</b><small>${/^📝 /.test(t.notes || '') ? esc(t.notes.split('\n')[0]) + ' · ' : ''}${esc(TAX_CATS[t.category]?.[0] || t.category)} · ${fd(t.date)} · ${n ? n + ' Datei' + (n > 1 ? 'en' : '') : t.noCut ? 'ohne Beleg ✅' : '<span class="late">kein Beleg</span>'}</small></span><span class="amt">${t.amountCents ? eur(t.amountCents) : ''}</span></a></li>`;
     }).join('')}</ul>` : '<p class="muted">Fotografiere Rechnungen und Bescheinigungen direkt, wenn du sie bekommst – dann ist im nächsten Jahr alles fertig.</p>'}</section>
     <p class="muted pad small">📂 Deine Kontoauszüge liegen jetzt unter <a href="#/geld?p=j&m=${y}-01">Geld</a> beim jeweiligen Konto – sie kommen automatisch mit ins ZIP für ELSTER.</p>`,
   };
@@ -1287,6 +1295,11 @@ document.addEventListener('change', async e => {
       S = Store.state; toast(`${all.length} verkaufte Preise erkannt, Mitte ${eur(median(all))}`); route();
     } catch (err) { toast(err.message, true); }
     return;
+  }
+  if (inp.dataset.taxnote !== undefined) {
+    const t = byId('tax', inp.dataset.taxnote), v = inp.value.trim(), rest = (t.notes || '').replace(/^📝 [^\n]*\n?/, '');
+    const nc = v && NOTE_CATS.find(([re]) => re.test(v));
+    Store.save('tax', { ...t, notes: (v ? `📝 ${v}\n` : '') + rest, ...(nc && t.category === 'sonstiges' ? { category: nc[1] } : {}) }); S = Store.state; toast('Notiz gespeichert'); return;
   }
   if (inp.dataset.autotoggle !== undefined) { localStorage.setItem('lo_auto', inp.checked ? '1' : '0'); return; }
   if (inp.dataset.sortrule !== undefined) { localStorage.setItem('lo_sortrule', inp.checked ? '1' : '0'); return; }
