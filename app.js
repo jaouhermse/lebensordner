@@ -598,6 +598,9 @@ async function importTaxFile(name, mime, buf, desc) {
   if (blob.type.startsWith('image/')) { try { blob = await shrink(new File([blob], name, { type: blob.type })); } catch { /* Original nehmen */ } }
   const text = await readReceiptText(fileLike, blob);
   const p = parseReceipt(text + (note ? '\n' + note : ''), name, S.contracts);
+  // Betrag aus Notiz/Dateiname, z. B. „Attest Yanis 10€“ oder „Brille 189,90“ (für Handschrift-Quittungen)
+  const na = (note.match(/(\d{1,5}(?:[.,]\d{1,2})?)\s?(€|eur|euro)/i) || note.match(/(\d{1,5},\d{2})/) || [])[1];
+  if (na && (!p.amountCents || desc)) p.amountCents = Math.round(parseFloat(na.replace(/\./g, '').replace(',', '.')) * 100);
   if (note) { const nc = NOTE_CATS.find(([re]) => re.test(note)); if (nc && (!p.category || p.category === 'sonstiges' || desc)) p.category = nc[1]; }
   const year = p.date ? Number(p.date.slice(0, 4)) : new Date().getFullYear();
   // Buchung mit gleichem Betrag ±10 Tage → deren Steuer-Eintrag nehmen bzw. anlegen
