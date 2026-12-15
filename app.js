@@ -1857,13 +1857,37 @@ function parseListing(text) {
   const sold = /verkauft|reserviert/i.test(t) ? (/verkauft/i.test(t) ? 'verkauft' : 'reserviert') : 'online';
   return { platform, priceCents: prices[0] || 0, title, kind, status: sold };
 }
-/* ---------- Kassenbon fotografieren ---------- */
+// Übersichts-Screenshot (z. B. eBay „Verkaufen → Aktiv“) mit mehreren Anzeigen: je Preiszeile ein Gerät
+function parseListings(text) {
+  const L = text.replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < L.length; i++) {
+    const m = L[i].match(/^(\d{1,5}(?:\.\d{3})*,\d{2})\s?€/);
+    if (!m || /versand|käufer zahlt/i.test(L[i])) continue;
+    const t = []; for (let k = i - 1; k >= Math.max(0, i - 3); k--) { if (/€|aufruf|beobachter|bewerben|artikel in|verkaufschancen|preisvorschlag|beworben|eingestellt|verlängert|^\W*$/i.test(L[k])) break; t.unshift(L[k]); }
+    const title = t.join(' ').replace(/\s*(\.{3}|…)\s*$/, '').replace(/^[^A-Za-zÄÖÜ0-9]+/, '').trim();
+    if (title.length < 6) continue;
+    out.push({ title: title.slice(0, 90), priceCents: Math.round(Number(m[1].replace(/\./g, '').replace(',', '.')) * 100) });
+  }
+  return out;
+}
 async function saleFromShots(files) {
   let last = null;
   for (const [i, f] of files.entries()) {
     toast(`Lese Screenshot ${i + 1}/${files.length} … (beim ersten Mal ca. 20 s)`);
     const blob = await shrink(f);
     const text = await ocrText(blob);
+    const multi = parseListings(text);
+    if (multi.length) {   // mehrere Anzeigen: anlegen oder Preis aktualisieren (keine Doppelten)
+      const r0 = parseListing(text);
+      for (const it of multi) {
+        const key = nk(it.title).slice(0, 18), ex = S.sales.find(y => y.status !== 'verkauft' && nk(y.title).slice(0, 18) === key);
+        if (ex) Store.save('sales', { ...ex, priceCents: it.priceCents });
+        else { const r = parseListing(it.title); last = Store.save('sales', { title: it.title, kind: r.kind, condition: 'gut', priceCents: it.priceCents, status: 'online', pVinted: r0.platform === 'vinted', pEbay: r0.platform === 'ebay' || !r0.platform, pKa: r0.platform === 'ka', desc: '', specs: '' }); await Store.addDoc(await blob.arrayBuffer(), `Screenshot-${today()}.jpg`, blob.type || 'image/jpeg', { saleId: last.id }); }
+        S = Store.state;
+      }
+      toast(`${multi.length} Anzeige(n) erkannt – bitte kurz prüfen`); continue;
+    }
     const r = parseListing(text);
     const x = Store.save('sales', { title: r.title, kind: r.kind, condition: 'gut', priceCents: r.priceCents, status: r.status, pVinted: r.platform === 'vinted', pEbay: r.platform === 'ebay', pKa: r.platform === 'ka' || !r.platform, desc: '', specs: '', partner: '', ocr: text.slice(0, 1500) });
     await Store.addDoc(await blob.arrayBuffer(), `Screenshot-${today()}.jpg`, blob.type || 'image/jpeg', { saleId: x.id });
