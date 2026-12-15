@@ -455,11 +455,12 @@ async function claimVideosSync(c) {
   // nur Videos ab dem Schadensdatum, nicht die schon aus E-Mails abgelegten Kopien
   const own = new Set(metaGet('mailFolders', []).map(r => r.folderId).filter(Boolean).concat(fid));
   const q = `mimeType contains 'video/' and trashed=false and createdTime > '${c.videosFrom || c.date || '2026-01-01'}T00:00:00'`;
-  const vids = ((await Store.B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,createdTime,parents)&pageSize=200')).files || []).filter(v => !(v.parents || []).some(p => own.has(p)));
+  const vids = ((await Store.B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,createdTime,parents,size,mimeType)&pageSize=200')).files || []).filter(v => !(v.parents || []).some(p => own.has(p)) && v.createdTime < (c.videosUntil || '9999'));
   let n = 0;
   for (const v of vids) {
     if (done[v.id]) continue;
-    try { await Store.B.req(`${Store.B.API}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: v.name, mimeType: 'application/vnd.google-apps.shortcut', shortcutDetails: { targetId: v.id }, parents: [fid] }) }); done[v.id] = 1; n++; } catch { /* nicht erlaubt */ }
+    if ((v.size || 0) > 300e6) continue;   // Kopie anlegen (Verknüpfung erlaubt Google hier nicht)
+    try { const bytes = await Store.B.ro(`files/${v.id}?alt=media`, true); await Store.B.create(v.name, fid, bytes, v.mimeType || 'video/mp4'); done[v.id] = 1; n++; } catch { /* später nochmal */ }
   }
   Store.save('meta', { id: 'videosLinked', value: done }); S = Store.state;
   return { n, total: vids.length, vids };
