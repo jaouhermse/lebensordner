@@ -1862,10 +1862,10 @@ function parseListings(text) {
   const L = text.replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean);
   const out = [];
   for (let i = 0; i < L.length; i++) {
-    const m = L[i].match(/^(\d{1,5}(?:\.\d{3})*,\d{2})\s?€/);
-    if (!m || /versand|käufer zahlt/i.test(L[i])) continue;
-    const t = []; for (let k = i - 1; k >= Math.max(0, i - 3); k--) { if (/€|aufruf|beobachter|bewerben|artikel in|verkaufschancen|preisvorschlag|beworben|eingestellt|verlängert|^\W*$/i.test(L[k])) break; t.unshift(L[k]); }
-    const title = t.join(' ').replace(/\s*(\.{3}|…)\s*$/, '').replace(/^[^A-Za-zÄÖÜ0-9]+/, '').trim();
+    const m = L[i].match(/^\W{0,3}[a-z]?\W{0,2}(\d{1,5}(?:\.\d{3})*,\d{2})\s?€/i);
+    if (!m || /versand|käufer zahlt/i.test(L[i]) || !/sofort|preisvorschlag|\bvb\b|festpreis|gebot/i.test(L[i] + ' ' + (L[i + 1] || ''))) continue;
+    const t = []; for (let k = i - 1; k >= Math.max(0, i - 4); k--) { if (/^beworben$|^\W*\w?\W*$/i.test(L[k])) continue; if (/€|aufruf|beobachter|bewerben|artikel in|verkaufschancen|preisvorschlag|eingestellt|verlängert|aktiv\s|bestellungen/i.test(L[k])) break; t.unshift(L[k].replace(/^[^A-Za-zÄÖÜ0-9]+|^[A-Za-z]{1,2}\s+(?=[A-ZÄÖÜ])/g, '')); }
+    const title = t.join(' ').replace(/\s*(\.{3}|…)\s*/g, ' ').replace(/\s+\w{1,3}$/, m => /\d/.test(m) ? m : '').trim();
     if (title.length < 6) continue;
     out.push({ title: title.slice(0, 90), priceCents: Math.round(Number(m[1].replace(/\./g, '').replace(',', '.')) * 100) });
   }
