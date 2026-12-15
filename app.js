@@ -296,15 +296,203 @@ async function uploadFiles(files, params) {
     let name = file.name || `Foto-${today()}.jpg`;
     if (blob !== file) name = name.replace(/\.[^.]+$/, '') + '.jpg';
     if (blob.size > 30e6) throw new Error(`${name}: Datei zu groß (max. 30 MB)`);
-    await Store.addDoc(await blob.arrayBuffer(), name, blob.type || file.type || 'application/octet-stream', Object.fromEntries(new URLSearchParams(params)));
+    const link = Object.fromEntries(new URLSearchParams(params));
+    if (link.kid === 'new') { const k = { id: rid(), type: 'zertifikat', title: name.replace(/\.[^.]+$/, ''), date: today(), inCv: true }; Store.save('meta', { id: 'karriere', value: [...metaGet('karriere', []), k] }); link.kid = k.id; }
+    await Store.addDoc(await blob.arrayBuffer(), name, blob.type || file.type || 'application/octet-stream', link);
+    if (link.kind === 'karriere') cvAutoUpdate();
     n++;
   }
   if (n) toast(n === 1 ? 'Dokument gespeichert' : `${n} Dokumente gespeichert`);
 }
 
+// Mein Bereich (Ich, Karriere): extra Code – Prüfwert verschlüsselt in meta 'ichLock', offen für 10 Minuten
+const PRIVATE_VIEWS = new Set(['ich', 'karriere', 'karriere-edit', 'lebenslauf']);
+let ichOpenUntil = 0;
+const ichOpen = () => Date.now() < ichOpenUntil;
+function vIchLock() {
+  const set = !!metaGet('ichLock', null);
+  return { title: '🔒 Mein Bereich', back: '#/mehr', body: `<form class="card form" data-ichlock="${set ? 'open' : 'set'}"><h2>${set ? 'Code eingeben' : 'Eigenen Code festlegen'}</h2>
+    <p class="muted small">${set ? 'Ausweis, Gesundheit, Karriere – nur mit deinem Code.' : 'Dein Bereich (Ausweis, Impfungen, Blut, Arbeit, Karriere) bekommt einen extra Code, getrennt von der App-Sperre.'}</p>
+    <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" placeholder="Code (4–8 Ziffern)" required autofocus>
+    ${set ? '' : '<input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4,8}" placeholder="Code wiederholen" required>'}
+    <button class="btn primary">${set ? '🔓 Öffnen' : 'Code speichern'}</button></form>` };
+}
+/* ---------- Ich, Karriere & Lebenslauf (alle Inhalte nur verschlüsselt in meta/docs) ---------- */
+const KTYPES = { arbeit: '💼 Berufserfahrung', praktikum: '🛠️ Praktika', studium: '🎓 Studium & Diplome', schule: '🏫 Schule', sprache: '🗣️ Sprachkurse', zertifikat: '📜 Zertifikate & Weiterbildungen' };
+const kList = () => [...metaGet('karriere', [])].sort((a, b) => (b.to || b.from || b.date || '').localeCompare(a.to || a.from || a.date || ''));
+const kDocs = id => S.docs.filter(d => d.kid === id);
+const ym = d => d ? (d.length > 7 ? fd(d).slice(3) : d.length === 7 ? d.slice(5) + '/' + d.slice(0, 4) : d) : '';
+const kSpan = k => k.from ? `${ym(k.from)} – ${k.to ? ym(k.to) : 'heute'}` : ym(k.date || '');
+function ichMissing() {
+  const cv = metaGet('cv', {}), h = metaGet('health', {}), me = nm('ich', 'Ich'), ids = metaGet('idDocs', []).filter(x => x.person === me || x.person === 'Ich');
+  const has = k => S.docs.some(d => d.personId === 'ich' && d.kind === k), m = [];
+  if (!ids.some(x => /Personalausweis|Reisepass/.test(x.type)) && !has('ausweis')) m.push('🪪 Ausweis / Reisepass (Foto + Ablaufdatum)');
+  if (!ids.some(x => x.type === 'Führerschein') && !S.docs.some(d => d.personId === 'ich' && d.kind === 'ausweis' && /führer/i.test(d.title))) m.push('🚗 Führerschein');
+  if (!has('impf')) m.push('💉 Foto vom Impfpass');
+  if (!h.blood) m.push('🩸 Blutgruppe');
+  if (!has('arbeitsvertrag')) m.push('💼 Arbeitsvertrag');
+  if (!cv.phone) m.push('📞 Telefonnummer für den Lebenslauf');
+  const ks = metaGet('karriere', []);
+  for (const k of ks.filter(k => k.type === 'arbeit' && !kDocs(k.id).length)) m.push(`📄 Arbeitszeugnis / Nachweis: ${k.org || k.title}`);
+  return m;
+}
+function missingPopup(where) {
+  const m = ichMissing(), key = 'lo_miss_' + where;
+  if (!m.length || localStorage.getItem(key) === today()) return;
+  localStorage.setItem(key, today());
+  overlay(`<h2>Es fehlt noch</h2><ul class="list">${m.map(x => `<li><span>${esc(x)}</span></li>`).join('')}</ul><p class="muted small">Einfach hier hochladen oder in Drive „Mein Leben/Importieren/Zertifikate“ legen.</p><div class="row"><a class="btn primary" href="#/ich">👤 Zu meinen Unterlagen</a></div>`);
+}
+function docsCard(title, kind, hint, extra = '') {
+  const l = S.docs.filter(d => d.personId === 'ich' && d.kind === kind);
+  return `<section class="card"><div class="split"><h2>${title}</h2>${l.length ? `<button class="btn small" data-act="docsPdf" data-kinds="${kind}" data-name="${esc(title.replace(/^\S+\s/, ''))}">📦 PDF</button>` : ''}</div>${extra}
+    ${l.length ? `<ul class="list">${l.map(d => docRow(d)).join('')}</ul>` : `<p class="muted small">${hint}</p>`}${uploadButtons(new URLSearchParams({ personId: 'ich', kind }).toString())}</section>`;
+}
+function vIch() {
+  const me = nm('ich', 'Ich'), h = metaGet('health', {}), cv = metaGet('cv', {}), t = today();
+  const ids = metaGet('idDocs', []).filter(x => x.person === me || x.person === 'Ich');
+  const impf = [...metaGet('impf', [])].sort((a, b) => b.date.localeCompare(a.date));
+  const work = S.contracts.filter(c => c.notCost || /arbeit|gehalt/i.test(`${c.type} ${c.name}`));
+  const miss = ichMissing();
+  return {
+    title: `👤 ${me}`, back: '#/mehr', after: () => missingPopup('ich'),
+    body: `${miss.length ? `<section class="card warn"><b>Es fehlt noch (${miss.length})</b><small>${miss.map(esc).join(' · ')}</small></section>` : ''}
+    <a class="card linkcard" href="#/karriere">🎓 Karriere, Zertifikate & Lebenslauf (${metaGet('karriere', []).length}) ›</a>
+    ${docsCard('🪪 Ausweis & Führerschein', 'ausweis', 'Personalausweis, Reisepass, Aufenthaltstitel, Führerschein – Vorder- und Rückseite.', ids.length ? `<ul class="list">${ids.map(x => `<li><a href="#/ausweise?edit=${x.id}"><span class="grow"><b>${esc(x.type)}</b><small>gültig bis ${fd(x.until)}</small></span>${x.until < t ? '<span class="badge late">abgelaufen</span>' : ''}</a></li>`).join('')}</ul>` : '<p class="small"><a href="#/ausweise">＋ Ablaufdatum eintragen (Erinnerung im Kalender)</a></p>')}
+    ${(() => { const y = String(new Date().getFullYear()), g = real(S.money).filter(m => m.date.startsWith(y)), lohn = g.filter(m => m.category === 'Gehalt' && m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), ein = g.filter(m => m.amountCents > 0).reduce((s, m) => s + m.amountCents, 0), aus = g.filter(m => m.amountCents < 0).reduce((s, m) => s - m.amountCents, 0);
+      return `<section class="card grid2"><div><small>Gehalt ${y} (netto aufs Konto)</small><b class="pos">${eur(lohn)}</b></div><div><small>Gewinn ${y}</small><b class="${ein - aus >= 0 ? 'pos' : 'neg'}">${eur(ein - aus)}</b></div></section>`; })()}
+    ${docsCard('💼 Arbeitsvertrag & Lohn', 'arbeitsvertrag', 'Arbeitsvertrag, Änderungen, Arbeitszeugnis.', work.length ? `<ul class="list">${work.map(c => `<li><a href="#/vertrag/${c.id}"><span class="grow"><b>${esc(c.name)}</b><small>${esc(c.company || '')}</small></span></a></li>`).join('')}</ul>` : '')}
+    <section class="card"><div class="split"><h2>💉 Impfungen</h2>${S.docs.some(d => d.personId === 'ich' && d.kind === 'impf') ? '<button class="btn small" data-act="docsPdf" data-kinds="impf" data-name="Impfpass">📦 PDF</button>' : ''}</div>
+      ${impf.length ? `<ul class="list">${impf.map(x => `<li><span class="date">${fd(x.date)}</span><span class="grow"><b>${esc(x.name)}</b><small>${esc(x.product || '')}${x.next ? ' · nächste: ' + fd(x.next) : ''}</small></span><button class="icon" data-act="impfDel" data-id="${x.id}">✕</button></li>`).join('')}</ul>` : '<p class="muted small">Noch keine Impfungen eingetragen.</p>'}
+      <details><summary>➕ Impfung eintragen</summary><form class="form" data-impf>
+        <label class="field"><span>Impfung gegen</span><input name="name" required placeholder="z. B. Tetanus, FSME, Grippe"></label>
+        <label class="field"><span>Impfstoff</span><input name="product"></label>
+        <label class="field"><span>Datum</span><input name="date" type="date" value="${t}" required></label>
+        <label class="field"><span>Nächste Auffrischung (→ Kalender)</span><input name="next" type="date"></label>
+        <button class="btn primary">Speichern</button></form></details>
+      ${S.docs.filter(d => d.personId === 'ich' && d.kind === 'impf').map(d => docRow(d)).join('')}${uploadButtons(new URLSearchParams({ personId: 'ich', kind: 'impf' }).toString())}</section>
+    <form class="card form" data-health><h2>🩸 Blut & Gesundheit</h2>
+      <label class="field"><span>Blutgruppe</span><input name="blood" value="${esc(h.blood || '')}" placeholder="z. B. A Rh+"></label>
+      <label class="field"><span>Allergien</span><input name="allergies" value="${esc(h.allergies || '')}"></label>
+      <label class="field"><span>Medikamente</span><input name="meds" value="${esc(h.meds || '')}"></label>
+      <label class="field"><span>Hausarzt</span><input name="doctor" value="${esc(h.doctor || '')}"></label>
+      <label class="field"><span>Notfallkontakt</span><input name="emergency" value="${esc(h.emergency || '')}"></label>
+      <button class="btn primary">Speichern</button></form>
+    ${docsCard('🧪 Blutwerte & Befunde', 'blut', 'Laborbefunde, Arztbriefe, Atteste als Foto/PDF.')}
+    ${docsCard('📄 Sonstige Unterlagen', 'ichdoc', 'Geburtsurkunde, Meldebescheinigung, Bankbestätigungen …')}`,
+  };
+}
+function vKarriere() {
+  const l = kList(), cv = metaGet('cv', {}), last = metaGet('cvLast', null);
+  return {
+    title: '🎓 Karriere & Lebenslauf', back: '#/ich', fab: '#/karriere-edit/neu', after: () => missingPopup('karriere'),
+    body: `<section class="card"><h2>📄 Lebenslauf</h2><p class="small">Wird automatisch aus deinen Angaben und Nachweisen erstellt – lädst du etwas hoch, ist er sofort aktuell${last ? ` (zuletzt ${fd(last)}, liegt in Drive „Mein Leben/Karriere“)` : ''}.</p>
+      <div class="row"><button class="btn primary" data-act="cvPdf">📄 Lebenslauf (PDF)</button><button class="btn" data-act="cvAll">📦 Lebenslauf + alle Nachweise</button><a class="btn" href="#/lebenslauf">✏️ Angaben</a></div>
+      ${!cv.name ? '<p class="warn small">Bitte einmal unter ✏️ Angaben Name & Kontakt prüfen.</p>' : ''}</section>
+    <section class="card"><h2>📥 Neues Zertifikat / Zeugnis</h2><p class="muted small">Foto oder PDF – wird als neuer Eintrag angelegt, danach Titel & Datum prüfen. Oder in Drive „Mein Leben/Importieren/Zertifikate“ legen.</p>${uploadButtons(new URLSearchParams({ personId: 'ich', kind: 'karriere', kid: 'new' }).toString())}</section>
+    ${Object.entries(KTYPES).map(([t, lab]) => { const g = l.filter(k => k.type === t); return g.length ? `<section class="card"><div class="split"><h2>${lab}</h2><button class="btn small" data-act="docsPdf" data-ktype="${t}" data-name="${esc(lab.replace(/^\S+\s/, ''))}">📦 PDF</button></div><ul class="list">${g.map(k => `<li><a href="#/karriere-edit/${k.id}"><span class="date">${esc(kSpan(k))}</span><span class="grow"><b>${esc(k.title)}</b><small>${esc([k.org, k.place].filter(Boolean).join(', '))} · ${kDocs(k.id).length} 📎</small></span></a></li>`).join('')}</ul></section>` : ''; }).join('')}`,
+  };
+}
+function vKarriereEdit(id) {
+  const k = id === 'neu' ? { id: '', type: 'zertifikat', inCv: true } : metaGet('karriere', []).find(x => x.id === id);
+  if (!k) return { title: 'Nicht gefunden', back: '#/karriere', body: '' };
+  return {
+    title: k.id ? k.title : 'Neuer Eintrag', back: '#/karriere',
+    body: `<form class="card form" data-kitem="${k.id}">
+      <label class="field"><span>Art</span><select name="type">${Object.entries(KTYPES).map(([t, l]) => `<option value="${t}" ${t === k.type ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>Titel (Position, Abschluss, Kurs)</span><input name="title" required value="${esc(k.title || '')}"></label>
+      <label class="field"><span>Firma / Schule / Anbieter</span><input name="org" value="${esc(k.org || '')}"></label>
+      <label class="field"><span>Ort</span><input name="place" value="${esc(k.place || '')}"></label>
+      <div class="grid2"><label class="field"><span>Von</span><input name="from" type="date" value="${esc(k.from || '')}"></label><label class="field"><span>Bis (leer = heute)</span><input name="to" type="date" value="${esc(k.to || '')}"></label></div>
+      <label class="field"><span>Datum (für Zertifikate)</span><input name="date" type="date" value="${esc(k.date || '')}"></label>
+      <label class="field"><span>Note / Niveau</span><input name="grade" value="${esc(k.grade || '')}"></label>
+      <label class="field"><span>Aufgaben (eine pro Zeile, erscheinen im Lebenslauf)</span><textarea name="tasks" rows="4">${esc(k.tasks || '')}</textarea></label>
+      <label class="small"><input type="checkbox" name="inCv" ${k.inCv !== false ? 'checked' : ''}> im Lebenslauf zeigen</label>
+      <button class="btn primary">Speichern</button></form>
+    ${k.id ? `<section class="card"><h2>Nachweise (${kDocs(k.id).length})</h2><ul class="list">${kDocs(k.id).map(d => docRow(d)).join('')}</ul>${uploadButtons(new URLSearchParams({ personId: 'ich', kind: 'karriere', kid: k.id }).toString())}</section>
+    <div class="row pad"><button class="btn danger" data-act="kDel" data-id="${k.id}">Eintrag löschen</button></div>` : ''}`,
+  };
+}
+function vLebenslauf() {
+  const c = metaGet('cv', {});
+  const f = (n, l, ph = '') => `<label class="field"><span>${l}</span><input name="${n}" value="${esc(c[n] || '')}" placeholder="${ph}"></label>`;
+  return {
+    title: '✏️ Lebenslauf-Angaben', back: '#/karriere',
+    body: `<form class="card form" data-cv>${f('name', 'Name')}${f('title', 'Berufsbezeichnung', 'z. B. IT-Administrator')}${f('address', 'Adresse')}${f('phone', 'Telefon')}${f('email', 'E-Mail')}${f('birth', 'Geburtsdatum und -ort', 'optional')}${f('nation', 'Staatsangehörigkeit', 'optional')}
+      <label class="field"><span>Kurzprofil</span><textarea name="profile" rows="4">${esc(c.profile || '')}</textarea></label>
+      <label class="field"><span>IT-Kenntnisse (eine pro Zeile)</span><textarea name="skills" rows="6">${esc(c.skills || '')}</textarea></label>
+      <label class="field"><span>Sprachen (eine pro Zeile)</span><textarea name="langs" rows="4">${esc(c.langs || '')}</textarea></label>
+      ${f('hobbies', 'Interessen', 'optional')}
+      <button class="btn primary">Speichern</button></form>`,
+  };
+}
+// PDF: pdf-lib aus jsDelivr
+let _pdflib = null;
+const pdfLib = async () => _pdflib || (_pdflib = await import('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm'));
+const winAnsi = s => String(s || '').replace(/[‐-‒]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF–—‘’‚“”„•…€]/g, '');
+async function cvPdfBytes() {
+  const { PDFDocument, StandardFonts, rgb } = await pdfLib();
+  const c = metaGet('cv', {}), doc = await PDFDocument.create(), F = await doc.embedFont(StandardFonts.Helvetica), B = await doc.embedFont(StandardFonts.HelveticaBold);
+  doc.setTitle(`Lebenslauf ${c.name || ''}`); const W = 595.28, H = 841.89, M = 50, col = 150, acc = rgb(0.12, 0.35, 0.6), grey = rgb(0.35, 0.35, 0.35);
+  let p = doc.addPage([W, H]), y = H - M;
+  const need = h => { if (y - h < M) { p = doc.addPage([W, H]); y = H - M; } };
+  const wrap = (t, f, s, w) => { const out = []; for (const para of winAnsi(t).split('\n')) { let line = ''; for (const word of para.split(' ')) { const tr = line ? line + ' ' + word : word; if (f.widthOfTextAtSize(tr, s) > w && line) { out.push(line); line = word; } else line = tr; } out.push(line); } return out; };
+  const text = (t, x, f, s, w, color = rgb(0, 0, 0)) => { for (const l of wrap(t, f, s, w)) { need(s + 3); p.drawText(l, { x, y: y - s, size: s, font: f, color }); y -= s + 3; } };
+  text(c.name || nm('ich', ''), M, B, 22, W - 2 * M, acc); if (c.title) text(c.title, M, F, 12, W - 2 * M, grey); y -= 2;
+  text([c.address, c.phone, c.email].filter(Boolean).join('  |  '), M, F, 9.5, W - 2 * M, grey);
+  if (c.birth || c.nation) text([c.birth && 'Geboren: ' + c.birth, c.nation && 'Staatsangehörigkeit: ' + c.nation].filter(Boolean).join('  |  '), M, F, 9.5, W - 2 * M, grey);
+  y -= 6; p.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 1, color: acc }); y -= 8;
+  const head = t => { y -= 8; need(40); text(t.toUpperCase(), M, B, 11.5, W - 2 * M, acc); y -= 3; };
+  if (c.profile) { head('Kurzprofil'); text(c.profile, M, F, 10, W - 2 * M); }
+  const ks = kList().filter(k => k.inCv !== false);
+  const entry = k => { need(36); const y0 = y; text(kSpan(k), M, F, 9.5, col - 10, grey); const yd = y; y = y0;
+    text(k.title, M + col, B, 10.5, W - 2 * M - col); const sub = [k.org, k.place].filter(Boolean).join(', ') + (k.grade ? ` – ${k.grade}` : ''); if (sub) text(sub, M + col, F, 9.5, W - 2 * M - col, grey);
+    for (const t of String(k.tasks || '').split('\n').map(s => s.trim()).filter(Boolean)) text('• ' + t.replace(/^[-•]\s*/, ''), M + col + 6, F, 9.5, W - 2 * M - col - 6);
+    y = Math.min(y, yd) - 5; };
+  for (const [t, lab] of [['arbeit', 'Berufserfahrung'], ['praktikum', 'Praktika'], ['studium', 'Studium'], ['schule', 'Schulbildung'], ['zertifikat', 'Zertifikate & Weiterbildungen'], ['sprache', 'Sprachkurse']]) {
+    const g = ks.filter(k => k.type === t); if (!g.length) continue; head(lab); g.forEach(entry);
+  }
+  const lines = s => String(s || '').split('\n').map(x => x.trim()).filter(Boolean);
+  if (lines(c.skills).length) { head('IT-Kenntnisse'); for (const s of lines(c.skills)) text('• ' + s, M, F, 10, W - 2 * M); }
+  if (lines(c.langs).length) { head('Sprachen'); for (const s of lines(c.langs)) text('• ' + s, M, F, 10, W - 2 * M); }
+  if (c.hobbies) { head('Interessen'); text(c.hobbies, M, F, 10, W - 2 * M); }
+  y -= 20; text(`${(c.address || '').split(',').pop().replace(/\d+/g, '').trim() || ''}${c.address ? ', ' : ''}${fd(today())}`, M, F, 10, 300);
+  const pages = doc.getPages(); pages.forEach((pg, i) => pg.drawText(winAnsi(`Lebenslauf ${c.name || ''} – Seite ${i + 1}/${pages.length}`), { x: M, y: 25, size: 8, font: F, color: grey }));
+  return doc;
+}
+async function docsIntoPdf(doc, docs) {
+  const { PDFDocument } = await pdfLib();
+  for (const d of docs) {
+    try {
+      const bytes = await Store.docBytes(d);
+      if (/pdf/i.test(d.mime || '') || /\.pdf$/i.test(d.title)) { const src = await PDFDocument.load(bytes, { ignoreEncryption: true }); (await doc.copyPages(src, src.getPageIndices())).forEach(pg => doc.addPage(pg)); continue; }
+      if (!/^image/.test(d.mime || '')) continue;
+      const bmp = await createImageBitmap(new Blob([bytes], { type: d.mime })), sc = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+      const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * sc); cv.height = Math.round(bmp.height * sc); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+      const jpg = new Uint8Array(await (await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82))).arrayBuffer()), img = await doc.embedJpg(jpg);
+      const land = img.width > img.height, W = land ? 841.89 : 595.28, H = land ? 595.28 : 841.89, s = Math.min((W - 40) / img.width, (H - 40) / img.height);
+      doc.addPage([W, H]).drawImage(img, { x: (W - img.width * s) / 2, y: (H - img.height * s) / 2, width: img.width * s, height: img.height * s });
+    } catch (e) { console.warn('PDF', d.title, e); }
+  }
+  return doc;
+}
+const kOrder = ['arbeit', 'studium', 'schule', 'sprache', 'zertifikat', 'praktikum'];
+const kDocsSorted = types => kList().filter(k => types.includes(k.type)).sort((a, b) => kOrder.indexOf(a.type) - kOrder.indexOf(b.type)).flatMap(k => kDocs(k.id));
+async function saveKarrierePdf(name, bytes) {
+  if (!Store.B?.connected?.() || Store.demo) return;
+  const fo = await ensurePath(['Karriere']), ex = (await (await Store.B.req(`${Store.B.API}/files?q=${encodeURIComponent(`'${fo}' in parents and trashed=false and name='${name}'`)}&fields=files(id)`)).json()).files || [];
+  if (ex[0]) await Store.B.update(ex[0].id, bytes); else await Store.B.create(name, fo, bytes, 'application/pdf');
+}
+let cvTimer = null;
+function cvAutoUpdate() {
+  clearTimeout(cvTimer);
+  cvTimer = setTimeout(async () => { try { const b = await (await cvPdfBytes()).save(); await saveKarrierePdf('Lebenslauf.pdf', b); Store.save('meta', { id: 'cvLast', value: today() }); S = Store.state; } catch (e) { console.warn('Lebenslauf', e); } }, 4000);
+}
+
 /* ---------- Ansichten ---------- */
 function vMore() {
   return { title: 'Mehr', body: `<nav class="tiles">
+    ${tile('#/ich', '👤', esc(nm('ich', 'Ich')), 'Ausweis, Impfung, Arbeit')}
+    ${tile('#/karriere', '🎓', 'Karriere', 'Zertifikate & Lebenslauf')}
     ${tile('#/person/yanis', '👦', esc(nm('kind', 'Kind')), 'Kita, Arzt, Dokumente')}
     ${tile('#/auto', '🚗', 'Auto', (() => { const n = metaGet('auto', {}).tuev; return n ? 'TÜV ' + fd(n) : 'TÜV, Reifen, Tanken'; })())}
     ${tile('#/ausweise', '🪪', 'Ausweise', (() => { const l = metaGet('idDocs', []).filter(d => d.until).sort((a, b) => a.until.localeCompare(b.until)); return l.length ? 'nächster: ' + fd(l[0].until) : 'Ablaufdaten'; })())}
@@ -662,6 +850,22 @@ async function driveFolderImport(quiet) {
       catch (err) { log.push({ name: x.name, err: err.message }); }
       done[x.id] = today();
       Store.save('meta', { id: 'driveImported', value: { ...done } });
+    }
+  }
+  // Zertifikate / Zeugnisse → Karriere (Lebenslauf aktualisiert sich)
+  const zq = `name='Zertifikate' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${imp}' in parents`;
+  let zf = (await B.ro('files?q=' + encodeURIComponent(zq) + '&fields=files(id)')).files || [];
+  if (!zf.length && B.connected()) { await B.folder('Zertifikate', imp); zf = (await B.ro('files?q=' + encodeURIComponent(zq) + '&fields=files(id)')).files || []; }
+  for (const f of zf) {
+    const files = ((await B.ro('files?q=' + encodeURIComponent(`'${f.id}' in parents and trashed=false`) + '&fields=files(id,name,mimeType,description)&pageSize=200')).files || []).filter(x => /\.(pdf|jpe?g|png|heic|webp)$/i.test(x.name) && !done[x.id]);
+    for (const x of files) {
+      try {
+        const k = { id: rid(), type: /zeugnis|diplom|bachelor|master|licen/i.test(x.name) ? 'studium' : 'zertifikat', title: (x.description || x.name.replace(/\.[^.]+$/, '')).trim(), date: today(), inCv: true };
+        Store.save('meta', { id: 'karriere', value: [...metaGet('karriere', []), k] });
+        await Store.addDoc((await B.ro(`files/${x.id}?alt=media`, true)).buffer, x.name, x.mimeType, { personId: 'ich', kind: 'karriere', kid: k.id });
+        log.push({ name: x.name, karriere: true }); cvAutoUpdate();
+      } catch (err) { log.push({ name: x.name, err: err.message }); }
+      done[x.id] = today(); Store.save('meta', { id: 'driveImported', value: { ...done } });
     }
   }
   Store.save('meta', { id: 'driveLast', value: { date: today(), ts: Date.now(), log, folders: folders.length + bfolders.length } }); S = Store.state;
@@ -1025,7 +1229,7 @@ function taxRecalc(t, removeId) {
 function taxMoneyIds(t) { return [...new Set([...(t.moneyIds || []), t.moneyId].filter(Boolean))]; }
 
 function vDocs() {
-  const docs = [...S.docs].sort((a, b) => (b.added || '').localeCompare(a.added || ''));
+  const docs = S.docs.filter(d => d.personId !== 'ich' || ichOpen()).sort((a, b) => (b.added || '').localeCompare(a.added || ''));
   return {
     title: 'Dokumente',
     body: `<section class="card"><h2>Neues Dokument</h2><p class="muted">Für Verträge, Schäden oder Steuer am besten direkt dort hochladen – dann ist es verknüpft.</p>${uploadButtons({})}</section>
@@ -1078,9 +1282,9 @@ function notFound() { return { title: 'Nicht gefunden', back: '#/home', body: '<
 const VIEWS = {
   home: vHome, vertraege: vContracts, vertrag: vContract, 'vertrag-edit': vContractEdit, 'schaden-edit': vClaimEdit,
   fristen: vDeadlines, 'frist-edit': vDeadlineEdit, geld: vMoney, 'geld-edit': vMoneyEdit,
-  steuer: vTax, 'steuer-edit': vTaxEdit, regeln: vRules, dokumente: vDocs, einstellungen: vSettings, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, mehr: vMore, mailordner: vMailFolders, sortieren: vSort, elster: vElster, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds,
+  steuer: vTax, 'steuer-edit': vTaxEdit, regeln: vRules, dokumente: vDocs, einstellungen: vSettings, budget: vBudget, sparen: vSparen, verkauf: vSales, 'verkauf-edit': vSaleEdit, 'gmail-belege': vGmail, mehr: vMore, mailordner: vMailFolders, sortieren: vSort, elster: vElster, schulden: vDebts, person: vPerson, auto: vAuto, ausweise: vIds, ich: vIch, karriere: vKarriere, 'karriere-edit': vKarriereEdit, lebenslauf: vLebenslauf,
 };
-const TAB_OF = { sparen: 'geld', schulden: 'geld', verkauf: 'geld', vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', regeln: 'geld', 'steuer-edit': 'steuer', sortieren: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'geld', 'gmail-belege': 'steuer', person: 'mehr', mailordner: 'mehr', auto: 'mehr', ausweise: 'mehr', einstellungen: 'mehr' };
+const TAB_OF = { sparen: 'geld', schulden: 'geld', verkauf: 'geld', vertrag: 'vertraege', 'vertrag-edit': 'vertraege', 'schaden-edit': 'vertraege', 'frist-edit': 'home', fristen: 'home', 'geld-edit': 'geld', regeln: 'geld', 'steuer-edit': 'steuer', sortieren: 'geld', elster: 'steuer', budget: 'geld', 'verkauf-edit': 'geld', 'gmail-belege': 'steuer', person: 'mehr', mailordner: 'mehr', auto: 'mehr', ausweise: 'mehr', einstellungen: 'mehr', ich: 'mehr', karriere: 'mehr', 'karriere-edit': 'mehr', lebenslauf: 'mehr' };
 
 function syncBadge() {
   if (Store.demo) return '<span class="sync demo" title="Demo-Modus">Demo</span>';
@@ -1092,7 +1296,7 @@ function route() {
   const [p, qs] = (location.hash.slice(1) || '/home').split('?');
   const parts = p.split('/').filter(Boolean);
   const name = VIEWS[parts[0]] ? parts[0] : 'home';
-  const v = VIEWS[name](parts[1], new URLSearchParams(qs || ''));
+  const v = PRIVATE_VIEWS.has(name) && !ichOpen() ? vIchLock() : VIEWS[name](parts[1], new URLSearchParams(qs || ''));
   const tab = TAB_OF[name] || name;
   app.innerHTML = `<header class="top">${v.back ? `<a class="icon" href="${v.back}" aria-label="Zurück">‹</a>` : '<span class="logo">📒</span>'}<h1>${esc(v.title)}</h1>${syncBadge()}${v.actions || ''}</header>
     <main>${v.body}</main>
@@ -1199,6 +1403,7 @@ function calendarEvents() {
   for (const c of S.contracts) { const n = nextNotice(c); if (n && !(c.noticeDone || '').startsWith(n)) ev.push({ uid: `kuendigung-${c.id}`, date: n, title: `Kündigungsfrist: ${c.name}`, desc: `${typeLabel(c)} · ${c.company} ${c.policyNumber}`.trim(), alarmDays: 14 }); }
   for (const c of S.claims) if (c.status !== 'erledigt' && c.followUp) ev.push({ uid: `schaden-${c.id}`, date: c.followUp, title: `Schaden nachfragen: ${c.title}`, desc: c.claimNumber ? `Schadennummer ${c.claimNumber}` : '', alarmDays: 0 });
   for (const d of metaGet('idDocs', [])) if (d.until) { const r = addDays(d.until, -90); ev.push({ uid: `ausweis-${d.id}`, date: r < today() ? d.until : r, title: `🪪 ${d.type} (${d.person}) läuft ab am ${fd(d.until)}`, desc: 'Rechtzeitig neu beantragen (Termin im Bürgerbüro).', alarmDays: 7 }); }
+  for (const x of metaGet('impf', [])) if (x.next) ev.push({ uid: `impf-${x.id}`, date: x.next, title: `💉 Auffrischung: ${x.name}`, desc: x.product || '', alarmDays: 14 });
   // erledigte Termine auch aus dem Kalender löschen (egal auf welchem Gerät sie angelegt wurden)
   ev.remove = [...S.deadlines.filter(d => d.done).map(d => `frist-${d.id}`), ...S.claims.filter(c => c.status === 'erledigt').map(c => `schaden-${c.id}`), ...S.contracts.filter(c => ended(c) || c.noticeDone).map(c => `kuendigung-${c.id}`)];
   // Monatliche Erinnerung: Kontoauszüge hochladen (nächste 12 Monate, jeweils am 3.)
@@ -1239,6 +1444,20 @@ document.addEventListener('submit', async e => {
   if (f.dataset.form === 'sales' && f.dataset.id === '') { /* neu: nach dem Speichern direkt zu Fotos */ setTimeout(() => { const n = S.sales[S.sales.length - 1]; if (n) go('#/verkauf-edit/' + n.id); }, 50); }
   if (f.dataset.pinset !== undefined) { e.preventDefault(); await setPin(new FormData(f).get('pin')); toast('App-Sperre aktiv 🔒'); route(); return; }
   if (f.dataset.unlockpin !== undefined) { e.preventDefault(); if (await checkPin(new FormData(f).get('pin'))) unlockApp(); else { toast('Falsche PIN', true); f.reset(); } return; }
+  if (f.dataset.ichlock !== undefined) {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f)), L = metaGet('ichLock', null);
+    if (f.dataset.ichlock === 'set') { if (d.pin !== d.pin2) return toast('Codes sind nicht gleich', true); const salt = rid(); Store.save('meta', { id: 'ichLock', value: { salt, hash: await sha(salt + d.pin) } }); S = Store.state; }
+    else if (!L || await sha(L.salt + d.pin) !== L.hash) return toast('Falscher Code', true);
+    ichOpenUntil = Date.now() + 10 * 60e3; route(); return;
+  }
+  if (f.dataset.kitem !== undefined) {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f)); const l = [...metaGet('karriere', [])], id = f.dataset.kitem || rid();
+    const k = { ...(l.find(x => x.id === id) || {}), id, type: d.type, title: d.title.trim(), org: d.org.trim(), place: d.place.trim(), from: d.from, to: d.to, date: d.date, grade: d.grade.trim(), tasks: d.tasks, inCv: !!d.inCv };
+    Store.save('meta', { id: 'karriere', value: [...l.filter(x => x.id !== id), k] }); S = Store.state; cvAutoUpdate(); toast('Gespeichert – Lebenslauf wird aktualisiert'); go(f.dataset.kitem ? '#/karriere' : '#/karriere-edit/' + id); return;
+  }
+  if (f.dataset.cv !== undefined) { e.preventDefault(); Store.save('meta', { id: 'cv', value: { ...metaGet('cv', {}), ...Object.fromEntries(new FormData(f)) } }); S = Store.state; cvAutoUpdate(); toast('Gespeichert'); go('#/karriere'); return; }
+  if (f.dataset.health !== undefined) { e.preventDefault(); Store.save('meta', { id: 'health', value: { ...metaGet('health', {}), ...Object.fromEntries(new FormData(f)) } }); S = Store.state; toast('Gespeichert'); route(); return; }
+  if (f.dataset.impf !== undefined) { e.preventDefault(); const d = Object.fromEntries(new FormData(f)); Store.save('meta', { id: 'impf', value: [...metaGet('impf', []), { id: rid(), name: d.name.trim(), product: d.product.trim(), date: d.date, next: d.next || '' }] }); S = Store.state; toast(d.next ? 'Gespeichert – Erinnerung im Kalender' : 'Gespeichert'); route(); return; }
   if (f.dataset.names !== undefined) {
     e.preventDefault(); const d = Object.fromEntries(new FormData(f)); const partners = {};
     for (const part of String(d.partners || '').split(',')) { const [k, v] = part.split('=').map(x => (x || '').trim()); if (k) partners[k.toUpperCase()] = v || ''; }
@@ -1545,6 +1764,18 @@ document.addEventListener('click', async e => {
       try { await Store.B.gmailConnect(true); toast('Gmail verbunden'); await gmailSearch(); } catch (err) { toast(err.message, true); }
     }
     else if (a === 'gmSearch') { await gmailSearch(); }
+    else if (a === 'cvPdf' || a === 'cvAll' || a === 'docsPdf') {
+      b.disabled = true; toast('Erstelle PDF …');
+      try {
+        let doc, name;
+        if (a === 'docsPdf') { const { PDFDocument } = await pdfLib(); doc = await PDFDocument.create(); const ds = b.dataset.ktype ? kDocsSorted([b.dataset.ktype]) : S.docs.filter(d => d.personId === 'ich' && b.dataset.kinds.split(',').includes(d.kind)); await docsIntoPdf(doc, ds); name = `${b.dataset.name || 'Unterlagen'}.pdf`; }
+        else { doc = await cvPdfBytes(); name = 'Lebenslauf.pdf'; if (a === 'cvAll') { await docsIntoPdf(doc, kDocsSorted(kOrder)); name = 'Bewerbungsunterlagen.pdf'; } }
+        const bytes = await doc.save(); showFile(new Blob([bytes], { type: 'application/pdf' }), name.replace(/[^\wäöüÄÖÜß .&-]/g, ''), false);
+        if (a !== 'docsPdf') saveKarrierePdf(name, bytes).catch(() => {});
+      } finally { b.disabled = false; }
+    }
+    else if (a === 'kDel') { if (confirm('Eintrag löschen? Die Nachweise bleiben unter Dokumente.')) { Store.save('meta', { id: 'karriere', value: metaGet('karriere', []).filter(x => x.id !== b.dataset.id) }); S = Store.state; cvAutoUpdate(); go('#/karriere'); } }
+    else if (a === 'impfDel') { Store.save('meta', { id: 'impf', value: metaGet('impf', []).filter(x => x.id !== b.dataset.id) }); S = Store.state; route(); }
     else if (a === 'gmPriv' || a === 'gmPrivRest') {
       const pv = { ...metaGet('gmailPrivate', {}) }, rows = gmailDraft.rows;
       const pick = a === 'gmPriv' ? [rows[Number(b.dataset.i)]] : rows.filter((r, i) => !r.done && !r.priv && !document.querySelector(`[data-gmi="${i}"]`)?.checked);
