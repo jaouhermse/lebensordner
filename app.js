@@ -616,16 +616,20 @@ async function gmailMonthly() {
   const y = new Date().getFullYear(), last = metaGet('gmailLast', '') || `${y}-01-01`;
   gmailDraft = { year: y, rows: [], q: `${GMAIL_Q} after:${(last < `${y}-01-01` ? `${y}-01-01` : last).replace(/-/g, '/')}` };
   await gmailSearch(true);
-  const n = gmailDraft.rows.filter(r => !r.done).length;
+  // automatisch übernehmen: erkannte Rechnungen (keine AGB/Infoblätter); Unklares bleibt zum Selbst-Zuordnen
+  const junk = /agb|pflichtinfo|widerruf|datenschutz|bedingungen|preisliste|information/i;
+  gmailDraft.rows.forEach(r => { r.sel = !r.done && r.cat !== 'sonstiges' && !junk.test(r.file); });
+  let auto = 0; if (gmailDraft.rows.some(r => r.sel)) { auto = gmailDraft.rows.filter(r => r.sel).length; await gmailImport(true); }
+  const n = gmailDraft.rows.filter(r => !r.done && !junk.test(r.file)).length;
   Store.save('meta', { id: 'gmailLast', value: today() });
-  Store.save('meta', { id: 'gmailNew', value: { n, date: today(), since: last } }); S = Store.state;
-  return n;
+  Store.save('meta', { id: 'gmailNew', value: { n, auto, date: today(), since: last } }); S = Store.state;
+  return auto + n;
 }
-const autoDue = (h = 1) => Date.now() - (metaGet('driveLast', {}).ts || 0) > h * 36e5 || (Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 28 * 864e5;
+const autoDue = (h = 1) => Date.now() - (metaGet('driveLast', {}).ts || 0) > h * 36e5 || (Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 864e5;
 async function runAuto(quiet) {
   const out = { drive: null, gmail: null };
   try { out.drive = await driveFolderImport(quiet); } catch (e) { out.err = e.message; }
-  try { if ((Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 28 * 864e5 || !quiet) out.gmail = await gmailMonthly(); } catch (e) { out.err = e.message; }
+  try { if (metaGet('gmailLast', '') !== today() || !quiet) out.gmail = await gmailMonthly(); } catch (e) { out.err = e.message; }
   const n = (out.drive || []).reduce((s, x) => s + (x.n || 0), 0), nb = (out.drive || []).filter(x => x.beleg).length;
   const msg = [n && `📥 ${n} neue Buchungen`, nb && `🧾 ${nb} Steuerbelege`, out.gmail && `📧 ${out.gmail} neue Rechnungen`].filter(Boolean).join(' · ');
   if (msg) toast(msg + ' aus Drive');
@@ -838,7 +842,7 @@ function vTax(_, q) {
   const sums = {};
   for (const t of items) { const f = TAX_CATS[t.category]?.[1] || '–'; sums[f] = (sums[f] || 0) + t.amountCents; }
   const total = items.reduce((s, t) => s + t.amountCents, 0);
-  const missing = items.filter(t => !S.docs.some(d => d.taxId === t.id)).length;
+  const missing = items.filter(t => !t.noCut && !S.docs.some(d => d.taxId === t.id)).length;
   return {
     title: `Steuer ${y}`, fab: `#/steuer-edit/neu?j=${y}`,
     body: `<div class="monthnav"><a class="btn small" href="#/steuer?j=${y - 1}">‹ ${y - 1}</a><b>Steuerjahr ${y}</b><a class="btn small" href="#/steuer?j=${y + 1}">${y + 1} ›</a></div>
@@ -846,20 +850,17 @@ function vTax(_, q) {
       ${Object.keys(sums).length ? Object.entries(sums).map(([f, s]) => `<div class="split"><span>${esc(f)}</span><span><b>${eur(s)}</b> <button class="btn small" data-act="taxPdf" data-year="${y}" data-form="${esc(f)}" title="Alle Belege dieser Anlage als eine PDF">📄 PDF</button></span></div>`).join('') + `<div class="split total"><span>Gesamt</span><span><b>${eur(total)}</b> <button class="btn small" data-act="taxPdf" data-year="${y}" data-form="" title="Alles als eine PDF">📄 PDF</button></span></div>` : '<p class="muted">Noch keine Belege für dieses Jahr.</p>'}
       ${missing ? `<p class="warn">⚠️ ${missing} Eintrag/Einträge ohne Beleg-Datei.</p>` : ''}
     </section>
-    <a class="card linkcard big" href="#/gmail-belege?j=${y}">📧 <b>Rechnungen aus Gmail importieren</b><small class="muted"> – suchen, auswählen, selbst zuordnen ›</small></a>
-    ${elsterCard(y)}
+    ${(() => { const c = elsterChecks(y), d = c.filter(x => x.ok).length; return `<details class="card"><summary>☑️ Checkliste ELSTER ${y}: <b>${d}/${c.length}</b> erledigt</summary>${elsterCard(y)}</details>`; })()}
     ${taxTipsCard(y)}
     <div class="row quick"><a class="btn primary" href="#/elster?j=${y}">🧭 ELSTER-Ausfüllhilfe</a><button class="btn" data-act="cutAll" data-year="${y}">✂️ Belege aus Kontoauszügen</button><button class="btn" data-act="driveTax" data-year="${y}">📁 Belege nach Google Drive</button></div>
-    <div class="row quick"><label class="btn primary">📥 Belege importieren<input class="vh" type="file" accept="image/*,application/pdf" multiple data-taximport="${y}"></label>
-      <a class="btn" href="#/steuer-edit/neu?j=${y}">📷 Einzeln</a>
-      ${items.length ? `<button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button>` : ''}</div>
-    <p class="muted pad small">Mehrere PDFs oder Fotos auf einmal: Die App liest Betrag, Datum und Art (z. B. Homeoffice, Arbeitsmittel, Kita, Spende) und sortiert sie ein.</p>
+    ${items.length ? `<div class="row quick"><button class="btn" data-act="exportTax" data-year="${y}">⬇️ ZIP für ELSTER</button></div>` : ''}
+    <p class="muted pad small">Neue Belege kommen von selbst: Fotos/PDFs in den Drive-Ordner „Steuerbelege“ legen, Rechnungen aus Gmail werden täglich gesucht und eingeordnet.${(() => { const g = metaGet('gmailNew', null); return g && g.n ? ` <a href="#/gmail-belege?j=${y}">📧 ${g.n} unklare Rechnung(en) selbst zuordnen ›</a>` : ''; })()}</p>
     ${(() => { const sg = taxSuggestions(y); return sg.length ? `<section class="card"><div class="split"><h2>Vorschläge aus Kontoauszügen (${sg.length})</h2><button class="btn small" data-act="taxAcceptAll" data-year="${y}">Alle übernehmen</button></div>
       <ul class="list">${sg.slice(0, 50).map(([m, t]) => `<li><span class="grow"><b>${esc(m.name || m.note || m.category)}</b><small>${fd(m.date)} · ${esc(TAX_CATS[t][0])}</small></span><span class="amt neg">${eur(m.amountCents)}</span>
         <button class="icon" data-act="taxAccept" data-id="${m.id}" data-cat="${t}" aria-label="Übernehmen">＋</button><button class="icon" data-act="taxSkip" data-id="${m.id}" aria-label="Ignorieren">✕</button></li>`).join('')}</ul></section>` : ''; })()}
     <section class="card"><h2>Belege</h2>${items.length ? `<ul class="list">${items.map(t => {
       const n = S.docs.filter(d => d.taxId === t.id).length;
-      return `<li><a href="#/steuer-edit/${t.id}"><span><b>${esc(t.title)}</b><small>${esc(TAX_CATS[t.category]?.[0] || t.category)} · ${fd(t.date)} · ${n ? n + ' Datei' + (n > 1 ? 'en' : '') : '<span class="late">kein Beleg</span>'}</small></span><span class="amt">${t.amountCents ? eur(t.amountCents) : ''}</span></a></li>`;
+      return `<li><a href="#/steuer-edit/${t.id}"><span><b>${esc(t.title)}</b><small>${esc(TAX_CATS[t.category]?.[0] || t.category)} · ${fd(t.date)} · ${n ? n + ' Datei' + (n > 1 ? 'en' : '') : t.noCut ? 'ohne Beleg ✅' : '<span class="late">kein Beleg</span>'}</small></span><span class="amt">${t.amountCents ? eur(t.amountCents) : ''}</span></a></li>`;
     }).join('')}</ul>` : '<p class="muted">Fotografiere Rechnungen und Bescheinigungen direkt, wenn du sie bekommst – dann ist im nächsten Jahr alles fertig.</p>'}</section>
     <p class="muted pad small">📂 Deine Kontoauszüge liegen jetzt unter <a href="#/geld?p=j&m=${y}-01">Geld</a> beim jeweiligen Konto – sie kommen automatisch mit ins ZIP für ELSTER.</p>
     <details class="card"><summary>So kommt es zu ELSTER</summary><p class="muted">Das ZIP enthält eine Übersicht (HTML und CSV für Excel) mit Summen pro Formular und alle Belege. In Mein ELSTER trägst du die Summen in die genannten Anlagen ein und lädst Belege nur hoch, wenn das Finanzamt sie verlangt. Das ist keine Steuerberatung – prüf die Zuordnung bitte selbst.</p></details>`,
@@ -2078,15 +2079,15 @@ async function gmailSearch(quiet) {
   }
   gmailDraft.rows = rows; if (!quiet) { toast(`${rows.length} PDF-Rechnungen gefunden`); route(); }
 }
-async function gmailImport() {
-  document.querySelectorAll('[data-gmi]').forEach(c => { gmailDraft.rows[c.dataset.gmi].sel = c.checked; });
-  document.querySelectorAll('[data-gmtax]').forEach(s => { const r = gmailDraft.rows[s.dataset.gmtax]; if (s.value.startsWith('new:')) { r.taxId = ''; r.cat = s.value.slice(4); } else r.taxId = s.value; });
+async function gmailImport(quiet) {
+  if (!quiet) document.querySelectorAll('[data-gmi]').forEach(c => { gmailDraft.rows[c.dataset.gmi].sel = c.checked; });
+  if (!quiet) document.querySelectorAll('[data-gmtax]').forEach(s => { const r = gmailDraft.rows[s.dataset.gmtax]; if (s.value.startsWith('new:')) { r.taxId = ''; r.cat = s.value.slice(4); } else r.taxId = s.value; });
   const sel = gmailDraft.rows.filter(r => r.sel && !r.done); if (!sel.length) return toast('Nichts ausgewählt', true);
   const y = gmailDraft.year; let folder = null;
   if (Store.B?.token && !Store.demo) { try { const f = await Store.B.folder(`Steuer ${y}`); folder = await Store.B.folder('Belege', f); } catch { folder = null; } }
   let n = 0;
   for (const r of sel) {
-    toast(`Lade ${++n}/${sel.length}: ${r.file}`);
+    ++n; if (!quiet) toast(`Lade ${n}/${sel.length}: ${r.file}`);
     const a = await Store.B.gm(`messages/${r.id}/attachments/${r.att}`);
     const bin = Uint8Array.from(atob(a.data.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
     let taxId = r.taxId;
@@ -2096,7 +2097,7 @@ async function gmailImport() {
     if (folder) { try { const t = byId('tax', taxId); await Store.B.create(`${r.date} ${(t?.title || r.from).replace(/[^\p{L}\p{N} .,()+&-]/gu, '').slice(0, 40)} – ${r.file}`, folder, bin, 'application/pdf'); } catch { /* Drive später */ } }
     r.done = true;
   }
-  S = Store.state; toast(`${n} Belege gespeichert${folder ? ' + in Google Drive' : ' (Drive: bitte „Verbinden“ und nochmal)'} ✅`); route();
+  S = Store.state; if (!quiet) { toast(`${n} Belege gespeichert${folder ? ' + in Google Drive' : ' (Drive: bitte „Verbinden“ und nochmal)'} ✅`); route(); }
 }
 
 /* Partner-Anteile & Screenshot-Erkennung */
