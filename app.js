@@ -1996,9 +1996,9 @@ function vDebts(_, q) {
     ${r ? `<form class="row" data-debtpay="${x.id}"><input name="amt" inputmode="decimal" placeholder="Zahlung (€)" style="flex:1"><button class="btn small primary">${x.dir === 'mir' ? 'Erhalten' : 'Bezahlt'}</button></form>` : ''}</section>`; };
   return {
     title: 'Schulden',
-    body: `${geldNav('schulden')}<section class="card grid2"><div><small>Ich schulde</small><b class="neg">${eur(sumIch)}</b></div><div><small>Mir schuldet man</small><b class="pos">${eur(sumMir)}</b></div></section>
+    body: `${geldNav('schulden')}${Object.keys(per).length ? `<section class="card"><h2>Pro Person</h2><ul class="list">${Object.entries(per).sort((a, b) => a[1] - b[1]).map(([p, c]) => `<li><span class="grow"><b>${esc(p)}</b><small>${c < 0 ? 'du schuldest' : c > 0 ? 'schuldet dir' : 'ausgeglichen'}</small></span><span class="amt ${c < 0 ? 'neg' : 'pos'}">${eur(Math.abs(c))}</span></li>`).join('')}</ul></section>` : ''}
+    <section class="card grid2"><div><small>Ich schulde</small><b class="neg">${eur(sumIch)}</b></div><div><small>Mir schuldet man</small><b class="pos">${eur(sumMir)}</b></div></section>
     ${debtPlanCard()}
-    ${Object.keys(per).length ? `<section class="card"><h2>Pro Person</h2><ul class="list">${Object.entries(per).sort((a, b) => a[1] - b[1]).map(([p, c]) => `<li><span class="grow"><b>${esc(p)}</b><small>${c < 0 ? 'du schuldest' : c > 0 ? 'schuldet dir' : 'ausgeglichen'}</small></span><span class="amt ${c < 0 ? 'neg' : 'pos'}">${eur(Math.abs(c))}</span></li>`).join('')}</ul></section>` : ''}
     ${auto.length ? `<section class="card"><h2>🏷️ Partner-Anteile aus Verkäufen (40 %)</h2><ul class="list">${auto.map(x => `<li><span class="grow"><b>${esc(x.person)}</b><small>40 % von ${x.n} verkauften Gerät(en), noch nicht bezahlt</small></span><span class="amt neg">${eur(x.c)}</span><button class="btn small" data-act="partnerPay" data-p="${esc(x.p)}">✓ bezahlt</button></li>`).join('')}</ul></section>` : ''}
     ${ich.map(card).join('')}${mir.map(card).join('')}
     <details class="card" ${e || !list.length ? 'open' : ''}><summary>${e?.id ? 'Bearbeiten' : '➕ Neue Schuld / Forderung'}</summary><form class="form" data-debt="${e?.id || ''}">
