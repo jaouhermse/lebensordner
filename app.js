@@ -968,7 +968,7 @@ async function cutReceipt(m) {
   return { blob, found: !!hit };
 }
 async function cutAllReceipts(y, only) {
-  const items = S.tax.filter(t => t.year === y && (!only || t.id === only));
+  const items = S.tax.filter(t => t.year === y && !t.noCut && (!only || t.id === only));
   let n = 0, csv = 0, todo = [];
   for (const t of items) for (const id of t.moneyIds || []) { const m = byId('money', id); if (m && !S.docs.some(d => d.cutFor === id)) todo.push([t, m]); }
   if (!todo.length) return toast('Alle Belege sind schon ausgeschnitten ✅');
