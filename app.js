@@ -458,10 +458,10 @@ async function claimVideosSync(c) {
   if (!c.videoFolder || !Store.B.xConnected() || !Store.B.connected()) return { n: 0 };
   const fid = await ensurePath(c.videoFolder), done = { ...metaGet('videosLinked', {}) };
   if (c.videoFolderId !== fid) { c = Store.save('claims', { ...c, videoFolderId: fid, folderId: await ensurePath(c.videoFolder.slice(0, -1)) }); }
-  // nur Videos ab dem Schadensdatum, nicht die schon aus E-Mails abgelegten Kopien
+  // nur Videos ab dem Schadensdatum (bis 'videosUntil', sonst höchstens 4 Monate – sonst landen spätere Familienvideos im Schaden), nicht die schon aus E-Mails abgelegten Kopien
   const own = new Set(metaGet('mailFolders', []).map(r => r.folderId).filter(Boolean).concat(fid));
   const q = `mimeType contains 'video/' and trashed=false and createdTime > '${c.videosFrom || c.date || '2026-01-01'}T00:00:00'`;
-  const vids = ((await Store.B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,createdTime,parents,size,mimeType)&pageSize=200')).files || []).filter(v => !(v.parents || []).some(p => own.has(p)) && v.createdTime < (c.videosUntil || '9999'));
+  const vids = ((await Store.B.ro('files?q=' + encodeURIComponent(q) + '&fields=files(id,name,createdTime,parents,size,mimeType)&pageSize=200')).files || []).filter(v => !(v.parents || []).some(p => own.has(p)) && v.createdTime < (c.videosUntil || addDays(c.videosFrom || c.date || today(), 120)));
   let n = 0;
   for (const v of vids) {
     if (done[v.id]) continue;
@@ -703,13 +703,15 @@ async function gmailMonthly() {
   await gmailSearch(true);
   // automatisch übernehmen: erkannte Rechnungen (keine AGB/Infoblätter); Unklares bleibt zum Selbst-Zuordnen
   const junk = GM_JUNK;
-  gmailDraft.rows.forEach(r => { r.sel = !r.done && r.cat !== 'sonstiges' && !junk.test(r.file); });
+  gmailDraft.rows.forEach(r => { r.sel = !r.done && !r.priv && r.cat !== 'sonstiges' && !junk.test(r.file); });
   let auto = 0; if (gmailDraft.rows.some(r => r.sel)) { auto = gmailDraft.rows.filter(r => r.sel).length; await gmailImport(true); }
-  const n = gmailDraft.rows.filter(r => !r.done && !junk.test(r.file)).length;
+  const n = gmailOpenCount();
   Store.save('meta', { id: 'gmailLast', value: today() });
   Store.save('meta', { id: 'gmailNew', value: { n, auto, date: today(), since: last } }); S = Store.state;
   return auto + n;
 }
+// Rechnungen, die noch niemand zugeordnet hat (ohne Junk, ohne als „privat“ markierte)
+const gmailOpenCount = () => gmailDraft.rows.filter(r => !r.done && !r.priv && !GM_JUNK.test(r.file)).length;
 const autoDue = (h = 1) => Date.now() - (metaGet('driveLast', {}).ts || 0) > h * 36e5 || (Date.now() - Date.parse(metaGet('gmailLast', '') || '2000-01-01')) > 864e5;
 async function runAuto(quiet) {
   const out = { drive: null, gmail: null };
@@ -1543,6 +1545,13 @@ document.addEventListener('click', async e => {
       try { await Store.B.gmailConnect(true); toast('Gmail verbunden'); await gmailSearch(); } catch (err) { toast(err.message, true); }
     }
     else if (a === 'gmSearch') { await gmailSearch(); }
+    else if (a === 'gmPriv' || a === 'gmPrivRest') {
+      const pv = { ...metaGet('gmailPrivate', {}) }, rows = gmailDraft.rows;
+      const pick = a === 'gmPriv' ? [rows[Number(b.dataset.i)]] : rows.filter((r, i) => !r.done && !r.priv && !document.querySelector(`[data-gmi="${i}"]`)?.checked);
+      for (const r of pick.filter(Boolean)) { const k = r.id + '/' + r.file; r.priv = a === 'gmPriv' ? !r.priv : true; if (r.priv) { pv[k] = 1; r.sel = false; } else delete pv[k]; }
+      Store.save('meta', { id: 'gmailPrivate', value: pv }); Store.save('meta', { id: 'gmailNew', value: { ...metaGet('gmailNew', {}), n: gmailOpenCount() } });
+      S = Store.state; route();
+    }
     else if (a === 'gmAll' || a === 'gmNone') { document.querySelectorAll('[data-gmi]:not([disabled])').forEach(c => { c.checked = a === 'gmAll'; }); }
     else if (a === 'gmImport') { await gmailImport(); }
     else if (a === 'elsterTick') {
@@ -1899,10 +1908,10 @@ function vGmail(_, q) {
     body: `<section class="card"><p class="small">Die App sucht in deinem Gmail nach Rechnungen (PDF) aus ${y}. Du wählst aus, welche zu welchem Steuer-Eintrag gehören – sie werden verschlüsselt in der App gespeichert <b>und</b> als normale PDF im Drive-Ordner „Steuer ${y}/Belege“ abgelegt.</p>
       <p class="muted small">Zugriff ist nur lesend und nur für diese Sitzung. Es wird nichts gesendet oder gelöscht.</p>
       ${ok ? `<label class="field"><span>Suche</span><input data-gmq value="${esc(gmailDraft.q)}"></label><button class="btn" data-act="gmSearch">🔍 Suchen</button>` : `<button class="btn primary" data-act="gmConnect">📧 Mit Gmail verbinden & suchen</button>`}</section>
-    ${rows.length ? `<section class="card"><h2>${rows.length} Rechnungen gefunden</h2><ul class="list imp">${rows.map((r, i) => `<li class="${r.done ? 'dup' : ''}"><input type="checkbox" data-gmi="${i}" ${r.sel ? 'checked' : ''} ${r.done ? 'disabled' : ''}>
-      <div class="impmain"><b>${esc(r.file)}</b><small>${esc(r.from)} · ${fd(r.date)} · ${esc(r.subject.slice(0, 70))}${r.done ? ' · ✅ übernommen' : ''}</small>
+    ${rows.length ? `<section class="card"><h2>${rows.length} Rechnungen gefunden</h2><ul class="list imp">${rows.map((r, i) => `<li class="${r.done || r.priv ? 'dup' : ''}"><input type="checkbox" data-gmi="${i}" ${r.sel ? 'checked' : ''} ${r.done || r.priv ? 'disabled' : ''}>
+      <div class="impmain"><b>${esc(r.file)}</b><small>${esc(r.from)} · ${fd(r.date)} · ${esc(r.subject.slice(0, 70))}${r.done ? ' · ✅ übernommen' : r.priv ? ' · 🔒 privat' : ''}</small>${r.done ? '' : `<button class="btn small" data-act="gmPriv" data-i="${i}">${r.priv ? '↩︎ doch zuordnen' : '🔒 privat, nicht für Steuer'}</button>`}
       <select data-gmtax="${i}"><optgroup label="Zu bestehendem Eintrag">${items.map(t => `<option value="${t.id}" ${t.id === r.taxId ? 'selected' : ''}>${esc(t.title.slice(0, 50))}</option>`).join('')}</optgroup><optgroup label="Neuer Eintrag in Kategorie">${Object.entries(TAX_CATS).map(([k, v]) => `<option value="new:${k}" ${!r.taxId && k === r.cat ? 'selected' : ''}>➕ ${esc(v[0])}</option>`).join('')}</optgroup></select></div></li>`).join('')}</ul>
-      <div class="row"><button class="btn small" data-act="gmAll">Alle wählen</button><button class="btn small" data-act="gmNone">Keine</button></div></section>
+      <div class="row"><button class="btn small" data-act="gmAll">Alle wählen</button><button class="btn small" data-act="gmNone">Keine</button><button class="btn small" data-act="gmPrivRest">🔒 Nicht gewählte = privat</button></div></section>
       <div class="stickybar"><button class="btn primary" data-act="gmImport">${rows.filter(r => r.sel && !r.done).length} Belege übernehmen</button></div>` : ''}`,
   };
 }
@@ -1920,10 +1929,10 @@ async function gmailSearch(quiet) {
       const from = h('from').replace(/<.*>/, '').replace(/"/g, '').trim() || h('from');
       const subject = h('subject'), date = new Date(Number(msg.internalDate)).toISOString().slice(0, 10);
       const g = gmGuess(`${from} ${subject} ${p.filename}`);
-      const done = S.docs.some(d => d.gmailAtt === m.id + '/' + p.filename);
+      const done = S.docs.some(d => d.gmailAtt === m.id + '/' + p.filename), priv = !!metaGet('gmailPrivate', {})[m.id + '/' + p.filename];
       if (date < `${new Date().getFullYear()}-01-01`) continue;   // nur ab dem aktuellen Jahr
       if ((msg.labelIds || []).includes('SENT') || GM_JUNK.test(p.filename) || GM_SKIP_FROM.test(from)) continue;
-      rows.push({ id: m.id, att: p.body.attachmentId, file: p.filename, from, subject, date, cat: g.cat, taxId: g.taxId, sel: !done && g.cat !== 'sonstiges', done });
+      rows.push({ id: m.id, att: p.body.attachmentId, file: p.filename, from, subject, date, cat: g.cat, taxId: g.taxId, sel: !done && !priv && g.cat !== 'sonstiges', done, priv });
     }
   }
   gmailDraft.rows = rows; if (!quiet) { toast(`${rows.length} PDF-Rechnungen gefunden`); route(); }
