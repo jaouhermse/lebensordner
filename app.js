@@ -34,7 +34,9 @@ const CONTRACT_TYPES = {
   haushalt: ['Haushalt (Ratenkauf Geräte, Reinigung …)', 'haushalt', null, 'Haushalt & Möbel'],
   sonstiges: ['Sonstiger Vertrag', 'sonstiges', null, 'Sonstiges'],
 };
-const PERSONS = { ich: '👤 Ich (Jo)', frau: '👩 Ehefrau', yanis: '🧒 Yanis', familie: '👨‍👩‍👦 Familie' };
+// Namen von dir und deiner Familie stehen nur verschlüsselt in deinen Daten (meta 'names'), nicht im öffentlichen Code
+const nm = (k, def) => (S && metaGet('names', {})[k]) || def;
+const persons = () => ({ ich: `👤 Ich${nm('ich', '') ? ` (${nm('ich', '')})` : ''}`, frau: '👩 Ehefrau', yanis: `🧒 ${nm('kind', 'Kind')}`, familie: '👨‍👩‍👦 Familie' });
 const typeLabel = c => CONTRACT_TYPES[c.type]?.[0] || CONTRACT_CATS[c.category] || 'Vertrag';
 const typeOpts = v => `<optgroup label="Versicherungen">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] === 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup><optgroup label="Verträge">${Object.entries(CONTRACT_TYPES).filter(([, t]) => t[1] !== 'versicherung').map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${esc(t[0])}</option>`).join('')}</optgroup>`;
 const INTERVALS = { monatlich: ['monatlich', 1], vierteljaehrlich: ['vierteljährlich', 3], halbjaehrlich: ['halbjährlich', 6], jaehrlich: ['jährlich', 12] };
@@ -173,7 +175,7 @@ function readForm(form, spec) {
 const SPECS = {
   contracts: () => [
     { k: 'type', label: 'Art', t: 'select', o: v => typeOpts(v || 'haftpflicht') },
-    { k: 'person', label: 'Für wen?', t: 'select', o: v => opts(PERSONS, v || 'familie') },
+    { k: 'person', label: 'Für wen?', t: 'select', o: v => opts(persons(), v || 'familie') },
     { k: 'name', label: 'Bezeichnung', req: true, ph: 'z. B. Privathaftpflicht Familie' },
     { k: 'company', label: 'Anbieter', ph: 'z. B. MVK' },
     { k: 'policyNumber', label: 'Vertrags- / Policennummer' },
@@ -303,7 +305,7 @@ async function uploadFiles(files, params) {
 /* ---------- Ansichten ---------- */
 function vMore() {
   return { title: 'Mehr', body: `<nav class="tiles">
-    ${tile('#/person/yanis', '👦', 'Yanis', 'Kita, Arzt, Dokumente')}
+    ${tile('#/person/yanis', '👦', esc(nm('kind', 'Kind')), 'Kita, Arzt, Dokumente')}
     ${tile('#/auto', '🚗', 'Auto', (() => { const n = metaGet('auto', {}).tuev; return n ? 'TÜV ' + fd(n) : 'TÜV, Reifen, Tanken'; })())}
     ${tile('#/ausweise', '🪪', 'Ausweise', (() => { const l = metaGet('idDocs', []).filter(d => d.until).sort((a, b) => a.until.localeCompare(b.until)); return l.length ? 'nächster: ' + fd(l[0].until) : 'Ablaufdaten'; })())}
     ${tile('#/mailordner', '📁', 'E-Mail-Ordner', `${metaGet('mailFolders', []).length} Ordner in Drive`)}
@@ -331,7 +333,7 @@ function vHome() {
   const open = S.claims.filter(c => c.status !== 'erledigt'), act = activeContracts();
   const hour = new Date().getHours();
   return {
-    title: hour < 11 ? 'Guten Morgen, Jo' : hour < 18 ? 'Hallo Jo' : 'Guten Abend, Jo', actions: `<a class="icon" href="#/einstellungen" aria-label="Einstellungen">⚙️</a>`,
+    title: (hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Hallo' : 'Guten Abend') + (nm('ich', '') ? ', ' + nm('ich', '') : ''), actions: `<a class="icon" href="#/einstellungen" aria-label="Einstellungen">⚙️</a>`,
     body: `<nav class="tiles">
       ${tile('#/vertraege', '🛡️', 'Verträge', `${act.length} · ${eur(act.reduce((s, c) => s + monthly(c), 0))}/Mon.`)}
       ${tile('#/vertraege', '🚨', 'Schäden', open.length ? `${open.length} offen` : 'keine offenen')}
@@ -363,14 +365,14 @@ const ended = c => (c.endDate && c.endDate < today()) || /\((gekündigt|beendet)
 const activeContracts = () => S.contracts.filter(c => !ended(c));
 function vContracts() {
   const groups = {}, act = activeContracts(), old = S.contracts.filter(ended);
-  for (const c of act) (groups[PERSONS[c.person] ? c.person : 'familie'] ||= []).push(c);
+  const P = persons(); for (const c of act) (groups[P[c.person] ? c.person : 'familie'] ||= []).push(c);
   const open = S.claims.filter(c => c.status !== 'erledigt');
   const done = S.claims.filter(c => c.status === 'erledigt');
   return {
     title: 'Verträge & Schäden', fab: '#/vertrag-edit/neu',
     body: `
     <section class="card"><div class="split"><span>Feste Kosten (${act.length} laufende Verträge)</span><b>${eur(act.reduce((s, c) => s + monthly(c), 0))} / Monat</b></div></section>
-    ${Object.keys(PERSONS).filter(k => groups[k]).map(k => `<section class="card"><div class="split"><h2>${PERSONS[k]}</h2><small>${eur(groups[k].reduce((s, c) => s + monthly(c), 0))} / Monat</small></div><ul class="list">${groups[k].sort((a, b) => typeLabel(a).localeCompare(typeLabel(b))).map(c => `
+    ${Object.keys(P).filter(k => groups[k]).map(k => `<section class="card"><div class="split"><h2>${P[k]}</h2><small>${eur(groups[k].reduce((s, c) => s + monthly(c), 0))} / Monat</small></div><ul class="list">${groups[k].sort((a, b) => typeLabel(a).localeCompare(typeLabel(b))).map(c => `
       <li><a href="#/vertrag/${c.id}"><span><b>${esc(c.name)}</b><small>${esc(typeLabel(c))}${c.company ? ' · ' + esc(c.company) : ''}${c.policyNumber ? ' · ' + esc(c.policyNumber) : ''}</small></span><span class="amt">${c.premiumCents ? eur(c.premiumCents) + '<small>' + INTERVALS[c.interval]?.[0] + '</small>' : ''}</span></a></li>`).join('')}</ul></section>`).join('')}
     ${old.length ? `<details class="card"><summary>Gekündigt / beendet (${old.length})</summary><ul class="list">${old.map(c => `<li><a href="#/vertrag/${c.id}"><span><b>${esc(c.name)}</b><small>${esc(typeLabel(c))}${c.endDate ? ' · endete ' + fd(c.endDate) : ''}</small></span></a></li>`).join('')}</ul></details>` : ''}
     ${S.contracts.length ? '' : '<section class="card"><p class="muted">Noch keine Verträge. Tippe auf ＋, um deine erste Versicherung einzutragen.</p></section>'}
@@ -389,7 +391,7 @@ function vContract(id) {
   return {
     title: c.name, back: '#/vertraege', actions: `<a class="icon" href="#/vertrag-edit/${id}" aria-label="Bearbeiten">✏️</a>`,
     body: `<section class="card info">
-      ${row('Art', esc(typeLabel(c)))}${row('Für', esc(PERSONS[c.person] || ''))}${row('Anbieter', esc(c.company))}${row('Nummer', esc(c.policyNumber))}
+      ${row('Art', esc(typeLabel(c)))}${row('Für', esc(persons()[c.person] || ''))}${row('Anbieter', esc(c.company))}${row('Nummer', esc(c.policyNumber))}
       ${row('Beitrag', c.premiumCents ? `${eur(c.premiumCents)} ${INTERVALS[c.interval]?.[0] || ''}` : '')}
       ${row('Pro Monat', c.premiumCents ? eur(monthly(c)) : '')}
       ${row('Ablauf / Verlängerung', c.renewalDate ? fd(c.renewalDate) : '')}
@@ -676,7 +678,7 @@ async function importTaxFile(name, mime, buf, desc) {
   if (blob.type.startsWith('image/')) { try { blob = await shrink(new File([blob], name, { type: blob.type })); } catch { /* Original nehmen */ } }
   const text = await readReceiptText(fileLike, blob);
   const p = parseReceipt(text + (note ? '\n' + note : ''), name, S.contracts);
-  // Betrag aus Notiz/Dateiname, z. B. „Attest Yanis 10€“ oder „Brille 189,90“ (für Handschrift-Quittungen)
+  // Betrag aus Notiz/Dateiname, z. B. „Attest 10€“ oder „Brille 189,90“ (für Handschrift-Quittungen)
   const na = (note.match(/(\d{1,5}(?:[.,]\d{1,2})?)\s?(€|eur|euro)/i) || note.match(/(\d{1,5},\d{2})/) || [])[1];
   if (na && (!p.amountCents || desc)) p.amountCents = Math.round(parseFloat(na.replace(/\.(?=\d{3})/g, '').replace(',', '.')) * 100);
   if (note) { const nc = NOTE_CATS.find(([re]) => re.test(note)); if (nc && (!p.category || p.category === 'sonstiges' || desc)) p.category = nc[1]; }
@@ -1038,7 +1040,7 @@ function vSettings() {
       <p class="muted">Termine, Fristen, Kündigungsfristen und Schaden-Nachfragen stehen automatisch im Kalender <b>„Mein Leben“</b> in deinem Google Kalender – mit Erinnerung. Auf dem iPhone: Einstellungen → Kalender → Accounts → Google hinzufügen, dann erscheint er auch dort.</p>
       <p class="small">${Store.demo ? 'Im Demo-Modus nicht verfügbar.' : Store.calStatus === 'ok' ? '✅ Kalender ist abgeglichen' : Store.calStatus ? '⚠️ ' + esc(Store.calStatus) : 'Wird beim nächsten Abgleich eingerichtet.'}</p>
       <div class="row"><button class="btn primary" data-act="calSync">📅 Jetzt abgleichen</button><button class="btn small" data-act="exportIcs">Kalenderdatei (.ics)</button></div></section>
-    <section class="card"><h2>⚡ Automatik</h2><p class="small">Läuft von selbst beim Öffnen: neue Kontoauszüge aus dem Drive-Ordner <b>„Mein Leben/Importieren/Kontoauszüge“</b> und Rechnungen/Fotos aus <b>„Mein Leben/Importieren/Steuerbelege“</b> einlesen, alle 4 Wochen neue Rechnungen in Gmail suchen.</p>
+    <section class="card"><h2>⚡ Automatik</h2><p class="small">Läuft von selbst beim Öffnen: neue Kontoauszüge aus dem Drive-Ordner <b>„Mein Leben/Importieren/Kontoauszüge“</b> und Rechnungen/Fotos aus <b>„Mein Leben/Importieren/Steuerbelege“</b> einlesen, täglich neue Rechnungen in Gmail suchen und die <a href="#/mailordner">E-Mail-Ordner</a> in Drive auffüllen.</p>
       <p class="muted small">${metaGet('driveLast', null) ? `Zuletzt: ${fd(metaGet('driveLast', {}).date)} · ${Object.keys(metaGet('driveImported', {})).length} Dateien eingelesen` : 'Noch nie gelaufen.'}</p>
       <label class="small"><input type="checkbox" data-autotoggle ${localStorage.getItem('lo_auto') !== '0' ? 'checked' : ''}> automatisch prüfen</label>
       <div class="row"><button class="btn primary" data-act="autoRun">⚡ Jetzt prüfen</button></div></section>
@@ -1049,6 +1051,12 @@ function vSettings() {
     <section class="card"><h2>🔒 App-Sperre</h2><p class="muted small">Sperrt die App, wenn sie ${LOCK_MIN} Minuten im Hintergrund war. Entsperren mit PIN${window.PublicKeyCredential ? ' oder Face-ID/Fingerabdruck' : ''}. Gilt nur für dieses Gerät.</p>
       ${localStorage.getItem('lo_pin') ? `<p class="ok small">✅ Sperre ist aktiv${localStorage.getItem('lo_bio') ? ' (mit Face-ID/Fingerabdruck)' : ''}.</p><div class="row">${window.PublicKeyCredential && !localStorage.getItem('lo_bio') ? '<button class="btn" data-act="bioOn">Face-ID/Fingerabdruck einschalten</button>' : ''}<button class="btn" data-act="lockNow">Jetzt sperren</button><button class="btn danger" data-act="pinOff">Sperre aus</button></div>`
         : `<form class="row" data-pinset><input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" placeholder="PIN (4–8 Ziffern)" required style="flex:1"><button class="btn primary">Sperre einschalten</button></form>`}</section>
+    ${(() => { const n = metaGet('names', {}); return `<form class="card form" data-names><h2>👥 Namen</h2><p class="muted small">Nur verschlüsselt in deinen Daten gespeichert.</p>
+      <label class="field"><span>Dein Name</span><input name="ich" value="${esc(n.ich || '')}"></label>
+      <label class="field"><span>Ehefrau</span><input name="frau" value="${esc(n.frau || '')}"></label>
+      <label class="field"><span>Kind</span><input name="kind" value="${esc(n.kind || '')}"></label>
+      <label class="field"><span>Verkaufs-Partner (Kürzel=Name, mit Komma getrennt)</span><input name="partners" value="${esc(salePartners().map(k => k + '=' + (n.partners?.[k] || '')).join(', '))}"></label>
+      <button class="btn primary" type="submit">Speichern</button></form>`; })()}
     <form class="card form" data-pw><h2>Passwort ändern</h2>
       <input type="text" name="username" value="lebensordner" autocomplete="username" class="vh" tabindex="-1" aria-hidden="true">
       <label class="field"><span>Aktuelles Passwort</span><input type="password" name="old" autocomplete="current-password" required></label>
@@ -1226,10 +1234,17 @@ document.addEventListener('submit', async e => {
   if (f.dataset.form === 'sales' && f.dataset.id === '') { /* neu: nach dem Speichern direkt zu Fotos */ setTimeout(() => { const n = S.sales[S.sales.length - 1]; if (n) go('#/verkauf-edit/' + n.id); }, 50); }
   if (f.dataset.pinset !== undefined) { e.preventDefault(); await setPin(new FormData(f).get('pin')); toast('App-Sperre aktiv 🔒'); route(); return; }
   if (f.dataset.unlockpin !== undefined) { e.preventDefault(); if (await checkPin(new FormData(f).get('pin'))) unlockApp(); else { toast('Falsche PIN', true); f.reset(); } return; }
+  if (f.dataset.names !== undefined) {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f)); const partners = {};
+    for (const part of String(d.partners || '').split(',')) { const [k, v] = part.split('=').map(x => (x || '').trim()); if (k) partners[k.toUpperCase()] = v || ''; }
+    Store.save('meta', { id: 'names', value: { ich: String(d.ich || '').trim(), frau: String(d.frau || '').trim(), kind: String(d.kind || '').trim(), partners } });
+    if (Object.keys(partners).length) Store.save('meta', { id: 'salePartners', value: Object.keys(partners) });
+    S = Store.state; toast('Gespeichert'); route(); return;
+  }
   if (f.dataset.plog !== undefined) {
     e.preventDefault(); const d = Object.fromEntries(new FormData(f)); const id = 'person-' + f.dataset.plog, l = [...metaGet(id, [])];
     l.push({ id: rid(), date: d.date || today(), kind: d.kind, title: String(d.title || '').trim(), note: String(d.note || '') });
-    Store.save('meta', { id, value: l }); if (d.next) Store.save('deadlines', { title: `${f.dataset.plog === 'yanis' ? 'Yanis' : f.dataset.plog}: ${d.title}`, due: d.next, remindDays: 2, done: false, notes: d.note || '' });
+    Store.save('meta', { id, value: l }); if (d.next) Store.save('deadlines', { title: `${f.dataset.plog === 'yanis' ? nm('kind', 'Kind') : f.dataset.plog}: ${d.title}`, due: d.next, remindDays: 2, done: false, notes: d.note || '' });
     S = Store.state; toast('Gespeichert'); route(); return;
   }
   if (f.dataset.autoinfo !== undefined) {
@@ -1756,9 +1771,8 @@ function vSparen(_, q) {
 const SALE_KINDS = { laptop: '💻 Laptop', pc: '🖥️ PC', monitor: '🖵 Monitor', handy: '📱 Handy / Tablet', netzwerk: '📡 Netzwerk / Router', drucker: '🖨️ Drucker', zubehoer: '🔌 Zubehör / Kabel', komponente: '🧩 Komponente (RAM, SSD …)', konsole: '🎮 Konsole', sonstiges: '📦 Sonstiges' };
 const SALE_COND = { neu: 'Neu / OVP', wieneu: 'Wie neu', sehrgut: 'Sehr gut', gut: 'Gut', ok: 'In Ordnung', defekt: 'Defekt / Bastler' };
 const SALE_STATUS = { lager: '📦 Lager (noch nicht inseriert)', entwurf: '📝 Entwurf', online: '🟢 Online', reserviert: '🟡 Reserviert', verkauft: '✅ Verkauft' };
-// Partner: OZK = Oguz, BBB = Benny, JB = Julian – bekommen 40 % vom ganzen Verkaufspreis (steht dann unter Schulden)
-const PARTNER_NAMES = { OZK: 'Oguz', BBB: 'Benny', JB: 'Julian' };
-const pName = p => PARTNER_NAMES[p] ? `${PARTNER_NAMES[p]} (${p})` : p;
+// Partner (Kürzel) bekommen 40 % vom ganzen Verkaufspreis (steht dann unter Schulden); Klarnamen nur verschlüsselt in meta 'names'.partners
+const pName = p => { const n = metaGet('names', {}).partners?.[p]; return n ? `${n} (${p})` : p; };
 const PARTNER_PCT = 40;
 const partnerShare = x => x.partner ? Math.round((x.soldCents || x.priceCents || 0) * PARTNER_PCT / 100) : 0;
 const saleProfit = x => (x.soldCents || 0) - (x.buyCents || 0) - partnerShare(x);
@@ -1856,7 +1870,7 @@ async function hydrateThumbs() {
 let gmailDraft = { year: 0, rows: [], q: '' };
 const GM_HINTS = [
   [/1&1|1und1|vodafone|telekom|o2|telefonica|drillisch|winsim|internet|mobilfunk/i, 'Internet zu Hause|Handy/Telefon', 'wk_sonst'],
-  [/kita|kindergarten|rotes kreuz|brk|kitea|kigaroo/i, 'Kita Yanis', 'kinderbetreuung'],
+  [/kita|kindergarten|rotes kreuz|brk|kitea|kigaroo/i, 'Kita', 'kinderbetreuung'],
   [/mvk|huk|haftpflicht|versicherung|beitragsrechnung/i, 'Haftpflicht|Nürnberger', 'vorsorge'],
   [/amazon|schreibtisch|monitor|laptop|tastatur|maus/i, 'Schreibtisch', 'wk_arbeitsmittel'],
   [/spende|zeffy|zuwendungsbest/i, 'Spende', 'spenden'],
@@ -2143,7 +2157,7 @@ function unlockApp() { document.getElementById('lockscreen')?.remove(); }
 document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); else if (hiddenAt && Date.now() - hiddenAt > LOCK_MIN * 60e3) lockApp(); });
 window.addEventListener('load', () => { if (localStorage.getItem('lo_pin')) setTimeout(lockApp, 300); });
 async function bioRegister() {
-  const cred = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Mein Leben' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'jo', displayName: 'Jo' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }, timeout: 60000 } });
+  const cred = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Mein Leben' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'mein-leben', displayName: 'Mein Leben' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }, timeout: 60000 } });
   localStorage.setItem('lo_bio', btoa(String.fromCharCode(...new Uint8Array(cred.rawId))));
 }
 async function bioCheck() {
@@ -2183,10 +2197,10 @@ async function yearPdf(y) {
   showFile(new Blob([await pdf.save()], { type: 'application/pdf' }), `Jahresbericht-${y}.pdf`, true);
 }
 
-/* ---------- 9: Personen-Ordner (Yanis) ---------- */
+/* ---------- 9: Personen-Ordner (Kind) ---------- */
 const PLOG_KINDS = { arzt: '🩺 Arzt / U-Untersuchung', impfung: '💉 Impfung', kita: '🏫 Kita / Schule', krank: '🤒 Krankheit', foto: '📷 Erinnerung', sonst: '📝 Sonstiges' };
 function vPerson(pid) {
-  pid = pid || 'yanis'; const name = pid === 'yanis' ? 'Yanis' : pid;
+  pid = pid || 'yanis'; const name = pid === 'yanis' ? nm('kind', 'Kind') : pid;
   const log = [...metaGet('person-' + pid, [])].sort((a, b) => b.date.localeCompare(a.date));
   const cons = S.contracts.filter(c => c.person === pid);
   const dl = S.deadlines.filter(d => !d.done && new RegExp(name, 'i').test(d.title)).sort((a, b) => a.due.localeCompare(b.due));
@@ -2247,7 +2261,7 @@ function vIds(_, q) {
     <section class="card">${l.length ? `<ul class="list">${l.map(x => `<li><a href="#/ausweise?edit=${x.id}"><span class="grow"><b>${esc(x.type)} · ${esc(x.person)}</b><small>gültig bis ${x.until ? fd(x.until) : '–'}${x.note ? ' · ' + esc(x.note) : ''}</small></span>${st(x.until)}</a><button class="icon" data-act="delMeta" data-meta="idDocs" data-id="${x.id}">🗑️</button></li>`).join('')}</ul>` : '<p class="muted">Noch nichts eingetragen. Tipp: Nach der Einbürgerung den neuen deutschen Personalausweis und Reisepass eintragen.</p>'}</section>
     <details class="card" ${e || !l.length ? 'open' : ''}><summary>${e ? 'Bearbeiten' : '➕ Dokument hinzufügen'}</summary><form class="form" data-iddoc="${e?.id || ''}">
       <label class="field"><span>Art</span><select name="type">${ID_TYPES.map(x => `<option ${x === e?.type ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
-      <label class="field"><span>Person</span><input name="person" list="idppl" value="${esc(e?.person || 'Jo')}"><datalist id="idppl"><option value="Jo"><option value="Ines"><option value="Yanis"></datalist></label>
+      <label class="field"><span>Person</span><input name="person" list="idppl" value="${esc(e?.person || nm('ich', 'Ich'))}"><datalist id="idppl">${[nm('ich', ''), nm('frau', ''), nm('kind', '')].filter(Boolean).map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
       <label class="field"><span>Gültig bis</span><input name="until" type="date" value="${esc(e?.until || '')}" required></label>
       <label class="field"><span>Notiz</span><input name="note" value="${esc(e?.note || '')}"></label>
       <button class="btn primary">Speichern</button></form></details>`,
