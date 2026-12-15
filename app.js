@@ -420,6 +420,8 @@ async function mailFoldersSyncRun(quiet) {
   const saved = { ...metaGet('mailSaved', {}) }; let n = 0;
   for (const r of rules) {
     r.folderId = await ensurePath(r.path);
+    // vorhandene Dateinamen im Ordner: nichts doppelt ablegen, auch wenn 'mailSaved' verloren ging
+    const have = new Set(); { let pt = ''; do { const j = await (await Store.B.req(`${Store.B.API}/files?q=${encodeURIComponent(`'${r.folderId}' in parents and trashed=false`)}&fields=nextPageToken,files(name)&pageSize=1000${pt ? '&pageToken=' + pt : ''}`)).json(); (j.files || []).forEach(f => have.add(f.name)); pt = j.nextPageToken; } while (pt); }
     let token = '', ids = [];
     do { const res = await Store.B.gm(`messages?maxResults=100&q=${encodeURIComponent(r.q + (r.after ? ' after:' + addDays(r.after, -1).replace(/-/g, '/') : ''))}${token ? '&pageToken=' + token : ''}`); ids.push(...(res.messages || []).map(m => m.id)); token = res.nextPageToken; } while (token && ids.length < 1000);
     for (const id of ids.reverse()) {
@@ -434,14 +436,16 @@ async function mailFoldersSyncRun(quiet) {
       const body = html ? dec(html.body.data) : `<pre style="white-space:pre-wrap;font-family:inherit">${esc(txt ? dec(txt.body.data) : msg.snippet || '')}</pre>`;
       const doc = `<!doctype html><meta charset="utf-8"><title>${esc(h('subject'))}</title><div style="font-family:sans-serif;font-size:14px;border-bottom:1px solid #ccc;padding:8px 0;margin-bottom:12px"><b>Von:</b> ${esc(h('from'))}<br><b>An:</b> ${esc(h('to'))}${h('cc') ? '<br><b>Cc:</b> ' + esc(h('cc')) : ''}<br><b>Datum:</b> ${esc(date.toLocaleString('de-DE'))}<br><b>Betreff:</b> ${esc(h('subject'))}${atts.length ? '<br><b>Anhänge:</b> ' + atts.map(a => esc(a.filename)).join(', ') : ''}</div>${body}`;
       if (!quiet) toast(`📧 ${r.name}: ${ds} ${h('subject').slice(0, 40)}`);
-      await Store.B.create(`${ds} ${safeFile(h('subject')) || 'E-Mail'}.html`, r.folderId, new TextEncoder().encode(doc), 'text/html');
+      const fn = `${ds} ${safeFile(h('subject')) || 'E-Mail'}.html`;
+      if (!have.has(fn)) { await Store.B.create(fn, r.folderId, new TextEncoder().encode(doc), 'text/html'); have.add(fn); }
       for (const a of atts) {
         if ((a.body.size || 0) > 20e6) continue;   // sehr große Anhänge (Videos) bleiben in Gmail
+        const an = `${ds} ${safeFile(a.filename)}`; if (have.has(an)) continue; have.add(an);
         const ad = await Store.B.gm(`messages/${id}/attachments/${a.body.attachmentId}`);
-        await Store.B.create(`${ds} ${safeFile(a.filename)}`, r.folderId, b64u(ad.data), a.mimeType || 'application/octet-stream');
+        await Store.B.create(an, r.folderId, b64u(ad.data), a.mimeType || 'application/octet-stream');
       }
       saved[key] = 1; n++;
-      if (n % 10 === 0) Store.save('meta', { id: 'mailSaved', value: { ...saved } });
+      Store.save('meta', { id: 'mailSaved', value: { ...metaGet('mailSaved', {}), ...saved } });
     }
   }
   Store.save('meta', { id: 'mailSaved', value: saved }); Store.save('meta', { id: 'mailFolders', value: rules }); S = Store.state;
