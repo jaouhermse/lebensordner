@@ -902,7 +902,7 @@ async function findInStatements(m) {
       // Name muss im Ausschnitt vorkommen (sonst falsche Buchung mit gleichem Betrag)
       const band = nk(L.slice(Math.max(0, a - 1), b + 1).filter(x => x.p === L[i].p).map(x => x.text).join(' '));
       const words = (m.name || '').replace(/\(paypal\)/i, '').split(/[^\p{L}\p{N}]+/u).map(w => nk(w)).filter(w => w.length >= 4);
-      if (words.length && !words.some(w => band.includes(w))) continue;
+      if (words.length && !band.includes(words[0])) continue;
       return { d, idx, page: L[i].p, top: L[a].y + L[a].h + 3, bottom: L[b].y - 4 };
     }
   }
